@@ -1,0 +1,417 @@
+package scan_test
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/isaacismaelx14/devsweep/internal/adapters/fsys"
+	"github.com/isaacismaelx14/devsweep/internal/adapters/gitrepo"
+	"github.com/isaacismaelx14/devsweep/internal/cleanup"
+	"github.com/isaacismaelx14/devsweep/internal/scan"
+	"github.com/isaacismaelx14/devsweep/internal/testgit"
+)
+
+type fakeProcs struct {
+	procs []cleanup.Process
+	err   error
+}
+
+func (f fakeProcs) List() ([]cleanup.Process, error) { return f.procs, f.err }
+
+func service(p scan.ProcessLister) scan.Service {
+	return scan.Service{
+		FS:       fsys.OS{},
+		Git:      gitrepo.Repo{BaseEnv: testgit.Env()},
+		Procs:    p,
+		NewSizer: func() scan.Sizer { return fsys.NewSizer() },
+	}
+}
+
+// later returns a clock far enough ahead that everything created now is idle
+// for worktrees (3 days) but not for main repos (14 days).
+func later(d int) time.Time { return time.Now().Add(time.Duration(d) * cleanup.Day) }
+
+func run(t *testing.T, svc scan.Service, now time.Time, roots ...string) scan.Plan {
+	t.Helper()
+	home := testgit.TempDir(t)
+	return svc.Run(scan.Options{Roots: roots, Home: home, Policy: cleanup.DefaultPolicy(), Now: now})
+}
+
+func find(t *testing.T, p scan.Plan, kind cleanup.Kind, path string) cleanup.Candidate {
+	t.Helper()
+	for _, c := range p.Candidates {
+		if c.Kind == kind && c.Path == path {
+			return c
+		}
+	}
+	t.Fatalf("no %s candidate at %s; candidates: %s", kind, path, describe(p))
+	return cleanup.Candidate{}
+}
+
+func absent(t *testing.T, p scan.Plan, path string) {
+	t.Helper()
+	for _, c := range p.Candidates {
+		if c.Path == path {
+			t.Fatalf("%s must not be a candidate, got %+v", path, c)
+		}
+	}
+}
+
+func describe(p scan.Plan) string {
+	var b strings.Builder
+	for _, c := range p.Candidates {
+		b.WriteString("\n  " + string(c.Verdict) + " " + string(c.Kind) + " " + c.Path + " (" + c.Reason + ")")
+	}
+	return b.String()
+}
+
+func evidence(t *testing.T, c cleanup.Candidate, substr string) {
+	t.Helper()
+	for _, e := range c.Evidence {
+		if strings.Contains(e, substr) {
+			return
+		}
+	}
+	t.Errorf("%s evidence %q lacks %q", c.Path, c.Evidence, substr)
+}
+
+func layout(t *testing.T) (root, main, wt string) {
+	t.Helper()
+	root = testgit.TempDir(t)
+	main = filepath.Join(root, "app")
+	wt = filepath.Join(root, "app-feature")
+	testgit.InitRepo(t, main)
+	testgit.AddWorktree(t, main, wt, "feature")
+	return root, main, wt
+}
+
+func TestIdleCleanWorktreeIsSafeAndMainRepoIsNeverACandidate(t *testing.T) {
+	root, main, wt := layout(t)
+	p := run(t, service(fakeProcs{}), later(10), root)
+
+	c := find(t, p, cleanup.KindWorktree, wt)
+	if c.Verdict != cleanup.Safe {
+		t.Fatalf("verdict = %s (%s)", c.Verdict, c.Reason)
+	}
+	if c.ID != cleanup.NewID(cleanup.KindWorktree, wt) || c.Bytes <= 0 {
+		t.Errorf("id/bytes = %s/%d", c.ID, c.Bytes)
+	}
+	absent(t, p, main)
+	if p.SchemaVersion != 1 || p.Totals.ReclaimableBytes != c.Bytes {
+		t.Errorf("plan header = %d, totals = %+v", p.SchemaVersion, p.Totals)
+	}
+}
+
+func TestRecentWorktreeIsKept(t *testing.T) {
+	root, _, wt := layout(t)
+	p := run(t, service(fakeProcs{}), time.Now(), root)
+	if c := find(t, p, cleanup.KindWorktree, wt); c.Verdict != cleanup.Keep {
+		t.Fatalf("verdict = %s (%s)", c.Verdict, c.Reason)
+	}
+}
+
+func TestDirtyWorktreeKeptButItsNodeModulesMayBeSafe(t *testing.T) {
+	root, _, wt := layout(t)
+	testgit.WriteFile(t, filepath.Join(wt, "README"), "wip\n")
+	nm := filepath.Join(wt, "node_modules")
+	testgit.WriteFile(t, filepath.Join(nm, "pkg", "index.js"), strings.Repeat("x", 100_000))
+
+	p := run(t, service(fakeProcs{}), later(10), root)
+	w := find(t, p, cleanup.KindWorktree, wt)
+	if w.Verdict != cleanup.Keep {
+		t.Fatalf("worktree verdict = %s", w.Verdict)
+	}
+	n := find(t, p, cleanup.KindNodeModules, nm)
+	if n.Verdict != cleanup.Safe {
+		t.Fatalf("node_modules verdict = %s (%s)", n.Verdict, n.Reason)
+	}
+	if n.Bytes < 100_000 || w.Bytes >= n.Bytes {
+		t.Errorf("worktree bytes %d must exclude nested node_modules %d", w.Bytes, n.Bytes)
+	}
+}
+
+func TestLockedWorktreeIsKept(t *testing.T) {
+	root, main, wt := layout(t)
+	testgit.Run(t, main, "worktree", "lock", "--reason", "external disk", wt)
+	p := run(t, service(fakeProcs{}), later(10), root)
+	c := find(t, p, cleanup.KindWorktree, wt)
+	if c.Verdict != cleanup.Keep {
+		t.Fatalf("verdict = %s", c.Verdict)
+	}
+	evidence(t, c, "external disk")
+}
+
+func TestWorktreeInUseIsKept(t *testing.T) {
+	root, _, wt := layout(t)
+	procs := fakeProcs{procs: []cleanup.Process{{PID: 9, Command: "node", Cwd: filepath.Join(wt, "src")}}}
+	p := run(t, service(procs), later(10), root)
+	c := find(t, p, cleanup.KindWorktree, wt)
+	if c.Verdict != cleanup.Keep {
+		t.Fatalf("verdict = %s", c.Verdict)
+	}
+	evidence(t, c, "pid 9")
+}
+
+func TestProcessListingFailureDowngradesSafeAndIsReported(t *testing.T) {
+	root, _, wt := layout(t)
+	p := run(t, service(fakeProcs{err: errors.New("lsof missing")}), later(10), root)
+	if c := find(t, p, cleanup.KindWorktree, wt); c.Verdict != cleanup.NeedsReview {
+		t.Fatalf("verdict = %s", c.Verdict)
+	}
+	if len(p.Errors) != 1 || !strings.Contains(p.Errors[0].Message, "lsof missing") {
+		t.Fatalf("errors = %+v", p.Errors)
+	}
+	if p.HasPermissionErrors() {
+		t.Error("lsof failure is not a permission error")
+	}
+}
+
+func TestSameBasenameWorktreesAreClassifiedIndependently(t *testing.T) {
+	root := testgit.TempDir(t)
+	main := filepath.Join(root, "app")
+	testgit.InitRepo(t, main)
+	a := filepath.Join(root, "x", "feature")
+	b := filepath.Join(root, "y", "feature")
+	testgit.AddWorktree(t, main, a, "fa")
+	testgit.AddWorktree(t, main, b, "fb")
+	testgit.WriteFile(t, filepath.Join(a, "README"), "dirty\n")
+
+	p := run(t, service(fakeProcs{}), later(10), root)
+	if c := find(t, p, cleanup.KindWorktree, a); c.Verdict != cleanup.Keep {
+		t.Errorf("dirty a = %s", c.Verdict)
+	}
+	if c := find(t, p, cleanup.KindWorktree, b); c.Verdict != cleanup.Safe {
+		t.Errorf("clean b = %s (%s)", c.Verdict, c.Reason)
+	}
+}
+
+func TestMovedMainRepoBreaksWorktreeLinkAndRecoversByContent(t *testing.T) {
+	root, main, wt := layout(t)
+	moved := filepath.Join(root, "app-moved")
+	if err := os.Rename(main, moved); err != nil {
+		t.Fatal(err)
+	}
+	p := run(t, service(fakeProcs{}), later(10), root)
+	c := find(t, p, cleanup.KindWorktree, wt)
+	if c.Verdict != cleanup.NeedsReview {
+		t.Fatalf("verdict = %s", c.Verdict)
+	}
+	evidence(t, c, "does not exist")
+	evidence(t, c, "git -C "+moved+" worktree repair "+wt)
+	evidence(t, c, filepath.Join(moved, ".git", "worktrees", "app-feature")+" was verified")
+	evidence(t, c, "working tree clean")
+}
+
+func TestMovedWorktreeIsBackLinkMismatchWithoutDuplicate(t *testing.T) {
+	root, main, wt := layout(t)
+	moved := filepath.Join(root, "feature-moved")
+	if err := os.Rename(wt, moved); err != nil {
+		t.Fatal(err)
+	}
+	p := run(t, service(fakeProcs{}), later(10), root)
+	c := find(t, p, cleanup.KindWorktree, moved)
+	if c.Verdict != cleanup.NeedsReview {
+		t.Fatalf("verdict = %s", c.Verdict)
+	}
+	evidence(t, c, "registers "+filepath.Join(wt, ".git"))
+	evidence(t, c, "git -C "+main+" worktree repair "+moved)
+	absent(t, p, wt)
+}
+
+func TestDeletedWorktreeStillRegisteredNeedsReview(t *testing.T) {
+	root, main, wt := layout(t)
+	if err := os.RemoveAll(wt); err != nil {
+		t.Fatal(err)
+	}
+	p := run(t, service(fakeProcs{}), later(10), root)
+	c := find(t, p, cleanup.KindWorktree, wt)
+	if c.Verdict != cleanup.NeedsReview || c.Bytes != 0 {
+		t.Fatalf("verdict/bytes = %s/%d", c.Verdict, c.Bytes)
+	}
+	evidence(t, c, "git -C "+main+" worktree prune")
+}
+
+func TestMainRepoNodeModulesUseFourteenDayRuleAndSkipNestedWorktrees(t *testing.T) {
+	root := testgit.TempDir(t)
+	main := filepath.Join(root, "app")
+	testgit.InitRepo(t, main)
+	testgit.WriteFile(t, filepath.Join(main, ".gitignore"), "node_modules/\n.claude/\n")
+	testgit.Run(t, main, "add", ".gitignore")
+	testgit.Run(t, main, "commit", "-q", "-m", "ignore")
+	nested := filepath.Join(main, ".claude", "worktrees", "agent-1")
+	testgit.AddWorktree(t, main, nested, "agent-1")
+	mainNM := filepath.Join(main, "packages", "web", "node_modules")
+	testgit.WriteFile(t, filepath.Join(mainNM, "a.js"), "a")
+	nestedNM := filepath.Join(nested, "node_modules")
+	testgit.WriteFile(t, filepath.Join(nestedNM, "b.js"), "b")
+
+	p10 := run(t, service(fakeProcs{}), later(10), root)
+	if c := find(t, p10, cleanup.KindNodeModules, mainNM); c.Verdict != cleanup.Keep {
+		t.Errorf("main node_modules at 10 days = %s", c.Verdict)
+	}
+	if c := find(t, p10, cleanup.KindWorktree, nested); c.Verdict != cleanup.Safe {
+		t.Errorf("nested worktree = %s (%s)", c.Verdict, c.Reason)
+	}
+	n := find(t, p10, cleanup.KindNodeModules, nestedNM)
+	evidence(t, n, "owner worktree: "+nested)
+
+	p20 := run(t, service(fakeProcs{}), later(20), root)
+	if c := find(t, p20, cleanup.KindNodeModules, mainNM); c.Verdict != cleanup.Safe {
+		t.Errorf("main node_modules at 20 days = %s (%s)", c.Verdict, c.Reason)
+	}
+	absent(t, p20, main)
+}
+
+func TestActivityIsReadBeforeStatus(t *testing.T) {
+	root, _, wt := layout(t)
+	rec := &recordingGit{Git: gitrepo.Repo{BaseEnv: testgit.Env()}}
+	svc := service(fakeProcs{})
+	svc.Git = rec
+	run(t, svc, later(10), root)
+
+	meta, status := -1, -1
+	for i, call := range rec.calls {
+		if call == "status:"+wt && status < 0 {
+			status = i
+		}
+		if strings.HasPrefix(call, "metadata:") && strings.HasSuffix(call, "app-feature") && meta < 0 {
+			meta = i
+		}
+	}
+	if meta < 0 || status < 0 || meta > status {
+		t.Fatalf("metadata must be read before status; calls = %v", rec.calls)
+	}
+}
+
+type recordingGit struct {
+	scan.Git
+	calls []string
+}
+
+func (r *recordingGit) ReadMetadata(gitDir string) (scan.Metadata, error) {
+	r.calls = append(r.calls, "metadata:"+gitDir)
+	return r.Git.ReadMetadata(gitDir)
+}
+
+func (r *recordingGit) Status(workTree, gitDir string) (scan.GitStatus, error) {
+	r.calls = append(r.calls, "status:"+workTree)
+	return r.Git.Status(workTree, gitDir)
+}
+
+func TestHardlinkedBytesGoToKeptCandidatesFirst(t *testing.T) {
+	root := testgit.TempDir(t)
+	main := filepath.Join(root, "app")
+	testgit.InitRepo(t, main)
+	busy, idle := filepath.Join(root, "busy"), filepath.Join(root, "idle")
+	testgit.AddWorktree(t, main, busy, "busy")
+	testgit.AddWorktree(t, main, idle, "idle")
+	big := filepath.Join(busy, "node_modules", "big.bin")
+	testgit.WriteFile(t, big, strings.Repeat("z", 1_000_000))
+	if err := os.MkdirAll(filepath.Join(idle, "node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(big, filepath.Join(idle, "node_modules", "big.bin")); err != nil {
+		t.Fatal(err)
+	}
+	procs := fakeProcs{procs: []cleanup.Process{{PID: 1, Command: "vite", Cwd: busy}}}
+	p := run(t, service(procs), later(10), root)
+
+	idleNM := find(t, p, cleanup.KindNodeModules, filepath.Join(idle, "node_modules"))
+	if idleNM.Verdict != cleanup.Safe || idleNM.Bytes >= 1_000_000 {
+		t.Fatalf("idle node_modules = %s %d bytes; shared inode must be attributed to the kept one", idleNM.Verdict, idleNM.Bytes)
+	}
+	evidence(t, idleNM, "1 hardlinked files")
+	evidence(t, idleNM, "APFS")
+	if find(t, p, cleanup.KindNodeModules, filepath.Join(busy, "node_modules")).Bytes < 1_000_000 {
+		t.Fatal("kept node_modules should own the shared bytes")
+	}
+}
+
+func TestWalkSkipsSymlinksTrashAndHomeLibraryButReportsCaches(t *testing.T) {
+	home := testgit.TempDir(t)
+	elsewhere := testgit.TempDir(t)
+	testgit.WriteFile(t, filepath.Join(elsewhere, "proj", "node_modules", "x.js"), "x")
+	if err := os.Symlink(filepath.Join(elsewhere, "proj"), filepath.Join(home, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	testgit.WriteFile(t, filepath.Join(home, ".Trash", "old", "node_modules", "x.js"), "x")
+	testgit.WriteFile(t, filepath.Join(home, "Library", "App", "node_modules", "x.js"), "x")
+	testgit.WriteFile(t, filepath.Join(home, ".npm", "_cacache", "index"), "i")
+	testgit.WriteFile(t, filepath.Join(home, ".cache", "uv", "wheels", "w"), "w")
+	testgit.WriteFile(t, filepath.Join(home, ".bun", "install", "cache", "pkg", "node_modules", "y.js"), "y")
+	testgit.WriteFile(t, filepath.Join(home, "Library", "Caches", "Homebrew", "f"), "f")
+
+	p := service(fakeProcs{}).Run(scan.Options{Roots: []string{home}, Home: home, Policy: cleanup.DefaultPolicy(), Now: later(30)})
+	for _, c := range p.Candidates {
+		if c.Kind != cleanup.KindCache {
+			t.Errorf("unexpected candidate %s %s", c.Kind, c.Path)
+		}
+	}
+	for _, path := range []string{".npm/_cacache", ".cache/uv", ".bun/install/cache", "Library/Caches/Homebrew"} {
+		c := find(t, p, cleanup.KindCache, filepath.Join(home, path))
+		if c.Verdict != cleanup.Safe {
+			t.Errorf("%s = %s", path, c.Verdict)
+		}
+	}
+	evidence(t, find(t, p, cleanup.KindCache, filepath.Join(home, ".cache/uv")), "uvx")
+	absent(t, p, filepath.Join(home, "Library/pnpm/store"))
+}
+
+func TestPermissionDeniedIsRecordedAndScanContinues(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permissions")
+	}
+	root, _, wt := layout(t)
+	denied := filepath.Join(root, "secret")
+	if err := os.Mkdir(denied, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(denied, 0o755) })
+
+	p := run(t, service(fakeProcs{}), later(10), root)
+	find(t, p, cleanup.KindWorktree, wt)
+	if !p.HasPermissionErrors() || p.Errors[0].Path != denied || p.Errors[0].Kind != scan.ErrPermission {
+		t.Fatalf("errors = %+v", p.Errors)
+	}
+}
+
+func TestMissingRootIsReportedNotFatal(t *testing.T) {
+	missing := filepath.Join(testgit.TempDir(t), "nope")
+	p := run(t, service(fakeProcs{}), later(10), missing)
+	if len(p.Errors) != 1 || p.Errors[0].Kind != scan.ErrNotFound {
+		t.Fatalf("errors = %+v", p.Errors)
+	}
+}
+
+func TestSubmoduleIsTreatedAsRepoNotWorktree(t *testing.T) {
+	root := testgit.TempDir(t)
+	main := filepath.Join(root, "app")
+	testgit.InitRepo(t, main)
+	if err := os.MkdirAll(filepath.Join(main, ".git", "modules", "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testgit.WriteFile(t, filepath.Join(main, "lib", ".git"), "gitdir: ../.git/modules/lib\n")
+	nm := filepath.Join(main, "lib", "node_modules")
+	testgit.WriteFile(t, filepath.Join(nm, "x.js"), "x")
+
+	p := run(t, service(fakeProcs{}), later(20), root)
+	absent(t, p, filepath.Join(main, "lib"))
+	evidence(t, find(t, p, cleanup.KindNodeModules, nm), "owner repo")
+}
+
+func TestCandidatesAreSortedByPath(t *testing.T) {
+	root, _, _ := layout(t)
+	for _, d := range []string{"b", "a", "c"} {
+		testgit.WriteFile(t, filepath.Join(root, d, "node_modules", "x.js"), "x")
+	}
+	p := run(t, service(fakeProcs{}), later(10), root)
+	for i := 1; i < len(p.Candidates); i++ {
+		if p.Candidates[i-1].Path > p.Candidates[i].Path {
+			t.Fatalf("not sorted: %s", describe(p))
+		}
+	}
+}
