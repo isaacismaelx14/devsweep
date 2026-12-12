@@ -1,0 +1,116 @@
+package cleanup
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+)
+
+// Target is what is known about a path right before removing it.
+type Target struct {
+	Kind      Kind
+	Path      string
+	Exists    bool
+	IsDir     bool
+	IsSymlink bool
+	// SymlinkInParents is true when the path's parent does not resolve to itself.
+	SymlinkInParents bool
+	// LinkedWorktree: the .git file resolves to existing linked-worktree metadata.
+	LinkedWorktree bool
+	// BackLinkOK: that metadata's gitdir file points back at this path.
+	BackLinkOK bool
+	MainRepo   string
+}
+
+// GuardEnv is the context a removal must stay within.
+type GuardEnv struct {
+	Roots []string
+	Home  string
+}
+
+// CheckRemovable is the last line of defence before anything is removed. It returns
+// an error describing why the target must not be touched, or nil.
+func CheckRemovable(t Target, env GuardEnv) error {
+	p := t.Path
+	if !filepath.IsAbs(p) {
+		return errors.New("path is not absolute")
+	}
+	if filepath.Clean(p) != p || hasDotDot(p) {
+		return errors.New("path is not clean (contains .. or redundant separators)")
+	}
+	if p == "/" || p == filepath.Clean(env.Home) {
+		return errors.New("refusing protected path (filesystem root or home)")
+	}
+	for _, r := range env.Roots {
+		if p == filepath.Clean(r) {
+			return errors.New("refusing protected path (a scan root itself)")
+		}
+	}
+	switch t.Kind {
+	case KindWorktree, KindNodeModules, KindCache:
+	default:
+		return fmt.Errorf("unknown kind %q", t.Kind)
+	}
+	switch {
+	case !t.Exists:
+		return errors.New("path no longer exists")
+	case t.IsSymlink:
+		return errors.New("path is a symlink")
+	case !t.IsDir:
+		return errors.New("path is not a directory")
+	case t.SymlinkInParents:
+		return errors.New("a parent directory is a symlink")
+	}
+
+	if t.Kind == KindCache {
+		if env.Home == "" {
+			return errors.New("home directory unknown; cannot verify cache path")
+		}
+		for _, c := range KnownCaches(env.Home) {
+			if c.Path == p {
+				return nil
+			}
+		}
+		return errors.New("not a known cache path under the current home")
+	}
+
+	if !underAnyRoot(p, env.Roots) {
+		return errors.New("path is outside the plan's roots")
+	}
+	switch t.Kind {
+	case KindNodeModules:
+		if filepath.Base(p) != "node_modules" {
+			return errors.New("basename is not node_modules")
+		}
+	case KindWorktree:
+		switch {
+		case !t.LinkedWorktree:
+			return errors.New("no longer a linked worktree")
+		case !t.BackLinkOK:
+			return errors.New("worktree metadata no longer points back at this path")
+		case t.MainRepo == "":
+			return errors.New("main repo unknown")
+		}
+	}
+	return nil
+}
+
+func hasDotDot(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func underAnyRoot(p string, roots []string) bool {
+	for _, r := range roots {
+		r = filepath.Clean(r)
+		if strings.HasPrefix(p, strings.TrimSuffix(r, "/")+"/") {
+			return true
+		}
+	}
+	return false
+}

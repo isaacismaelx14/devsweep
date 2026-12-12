@@ -2,7 +2,10 @@
 
 A macOS CLI that finds developer junk you can safely reclaim: stale git worktrees, `node_modules`, and tool caches.
 
-**v0.1 only scans.** It never deletes, moves, or modifies anything on disk. Even `git status` runs with optional locks disabled, so the index is never rewritten.
+There are two commands:
+
+- **`scan`** is read-only. It never deletes, moves, or modifies anything on disk. Even `git status` runs with optional locks disabled, so the index is never rewritten.
+- **`apply`** reclaims space from a saved scan plan. It is a dry run unless you pass `--yes`.
 
 ## Usage
 
@@ -11,16 +14,85 @@ go build ./cmd/devsweep
 
 devsweep scan                                   # scans ~/Development, prints a table
 devsweep scan --root ~/code --root ~/work       # --root can be repeated
-devsweep scan --json                            # one JSON document on stdout
+devsweep scan --json > plan.json                # one JSON document on stdout
 devsweep scan --min-idle-days 7                 # default 3 (applies to worktrees)
+
+devsweep apply --plan plan.json ID...           # dry run: reports what it WOULD do
+devsweep apply --plan plan.json --all-safe      # dry run over every safe candidate
+devsweep apply --plan plan.json --yes ID...     # actually reclaim
+devsweep apply --plan plan.json --yes --json --all-safe   # NDJSON progress events
 ```
+
+### `scan` exit codes
 
 | Exit code | Meaning |
 |---|---|
 | 0 | OK (non-permission errors may still appear in `errors`) |
-| 1 | Usage error |
-| 2 | Fatal startup error (home or working directory unavailable) |
+| 1 | Usage error, or a fatal startup error (home or working directory unavailable) |
 | 3 | At least one path was denied by the OS. Partial results are still printed. |
+
+### `apply` exit codes
+
+When several conditions hold, the highest code wins: 4, then 3, then 2.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Every requested candidate was handled (`removed`, or `would_remove` in a dry run) |
+| 1 | Usage error. This includes a missing or unreadable plan, or a `schema_version` other than 1. |
+| 2 | At least one candidate was skipped: its state changed, it is no longer safe, its ID is not in the plan, the plan entry was tampered with, a guard refused it, the tool is missing, or uv is locked. |
+| 3 | The OS denied access while checking a candidate |
+| 4 | At least one candidate failed during execution, for example because git refused to remove the worktree |
+
+## `apply`
+
+`apply` never trusts the plan. For each requested candidate, in this order:
+
+1. **Integrity.** The ID is recomputed from `kind` + `path`. If it does not match, the candidate is skipped as tampered. It must also have been `safe` in the plan.
+2. **Hard guards** (pure and table-tested; see `cleanup.CheckRemovable`). The path must:
+   - Be absolute and clean, with no `..` segment.
+   - Not be `/`, the home directory or a scan root itself.
+   - Still exist, and be a real directory, not a symlink. No parent may be a symlink.
+   - For `node_modules` and worktrees, sit strictly under one of the plan's `roots`.
+   - For caches, be exactly one of the known cache paths under the *current* home.
+
+   Per kind:
+   - `node_modules`: the basename must be exactly `node_modules`.
+   - Worktree: the path must still be a linked worktree, and its `.git` file must resolve to metadata whose `gitdir` points back at this path.
+3. **Fresh re-classification.** Immediately before acting, the candidate is classified again from scratch by `scan.Service.Classify`, which uses the same pipeline and rules as `scan`. This means a fresh `git status`, a fresh `lsof` and a fresh idle time. devsweep acts only if the fresh verdict is still `safe`.
+4. **Action** (only with `--yes`):
+
+   | Kind | Action |
+   |---|---|
+   | worktree | `git -C <main repo> worktree remove <path>`, **without `--force`**. Git itself refuses dirty or locked worktrees, and the branch is kept. devsweep never runs `rm -rf` on a worktree. |
+   | node_modules | The tree is removed. Symlinks inside it are removed, not followed. |
+   | pnpm store | `pnpm store prune` |
+   | `~/.npm/_cacache` | `npm cache clean --force` |
+   | `~/.cache/uv` | `uv cache prune`, **without `--force`**, with `UV_LOCK_TIMEOUT=30`. If uv reports the lock or a timeout, the cache is skipped with "locked by a running uv process". |
+   | Homebrew | `brew cleanup -s --prune=all` with `HOMEBREW_NO_AUTOREMOVE=1`, so formulae are never autoremoved. Note that this also prunes old formula versions. |
+   | bun cache, Xcode DerivedData | The directory's contents are removed. The directory itself is kept. |
+
+   If a tool binary is missing, the candidate is skipped with "tool not installed".
+
+Candidates are processed deepest path first. A worktree's `node_modules` is therefore handled before the worktree that contains it.
+
+**`freed_bytes`** is the candidate's *planned* unique size from the scan. It is not a measurement of free space, because APFS clones, snapshots and purgeable space make before/after free-space numbers unreliable. In a dry run it is the space the candidate *would* free.
+
+### NDJSON events (`apply --json`)
+
+`apply --json` prints one JSON object per line:
+
+```json
+{"event":"start","total":2,"dry_run":false}
+{"event":"candidate","id":"98bdeb01033138ab","path":"/Users/me/Development/app-wt/node_modules","kind":"node_modules","status":"removed","reason":"owner idle 9 days, not in use","freed_bytes":53248}
+{"event":"candidate","id":"deadbeefdeadbeef","path":"","kind":"","status":"skipped","reason":"id not in plan","freed_bytes":0}
+{"event":"done","removed":1,"would_remove":0,"skipped":1,"failed":0,"freed_bytes":53248,"dry_run":false}
+```
+
+| Field | Values |
+|---|---|
+| `status` | `would_remove`, `removed`, `skipped` or `failed` |
+| `reason` | Why it was skipped or failed. For success, the fresh classification reason. |
+| `freed_bytes` | Non-zero only for `removed` and `would_remove` |
 
 ## JSON contract (`schema_version: 1`)
 
@@ -110,12 +182,15 @@ Hexagonal, with a screaming layout:
 
 ```
 cmd/devsweep/            wiring only
-internal/cleanup/        domain: Candidate, verdicts, pure classification rules (no I/O)
-internal/scan/           use case: walks roots, orchestrates ports (ports.go), returns a Plan
+internal/cleanup/        domain: Candidate, verdicts, pure classification rules and removal guards (no I/O)
+internal/scan/           use case: walks roots, orchestrates ports (ports.go), returns a Plan;
+                         Classify re-classifies one path with the same pipeline
+internal/apply/          use case: re-verifies and reclaims plan candidates (Classifier/Executor ports)
 internal/adapters/fsys/     read-only filesystem and inode-deduplicating sizer
 internal/adapters/gitrepo/  git metadata reader and read-only git status
 internal/adapters/procs/    lsof-based process cwd lister
-internal/adapters/cli/      flag parsing, JSON contract, human table
+internal/adapters/reclaim/  the only code that removes anything; commands go through a Runner port
+internal/adapters/cli/      flag parsing, JSON contract, NDJSON events, human output
 internal/testgit/        helpers that build real, isolated git repos in tests
 ```
 

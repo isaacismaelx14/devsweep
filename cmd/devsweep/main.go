@@ -1,4 +1,4 @@
-// Command devsweep finds developer junk that is safe to reclaim. v0.1 only scans.
+// Command devsweep finds developer junk that is safe to reclaim, and reclaims it on request.
 package main
 
 import (
@@ -10,6 +10,8 @@ import (
 	"github.com/isaacismaelx14/devsweep/internal/adapters/fsys"
 	"github.com/isaacismaelx14/devsweep/internal/adapters/gitrepo"
 	"github.com/isaacismaelx14/devsweep/internal/adapters/procs"
+	"github.com/isaacismaelx14/devsweep/internal/adapters/reclaim"
+	"github.com/isaacismaelx14/devsweep/internal/apply"
 	"github.com/isaacismaelx14/devsweep/internal/scan"
 )
 
@@ -17,24 +19,32 @@ func main() {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "devsweep:", err)
-		os.Exit(2)
+		os.Exit(cli.ExitUsage)
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "devsweep:", err)
-		os.Exit(2)
+		os.Exit(cli.ExitUsage)
 	}
-	svc := scan.Service{
+	git := gitrepo.New()
+	scanner := scan.Service{
 		FS:       fsys.OS{},
-		Git:      gitrepo.New(),
+		Git:      git,
 		Procs:    procs.New(),
 		NewSizer: func() scan.Sizer { return fsys.NewSizer() },
+	}
+	applier := apply.Service{
+		Classifier: scanner,
+		FS:         fsys.OS{},
+		Git:        git,
+		Executor:   reclaim.New(),
 	}
 	os.Exit(cli.Run(os.Args[1:], cli.Env{
 		Home:    home,
 		Cwd:     cwd,
 		Now:     time.Now,
-		Scanner: svc,
+		Scanner: scanner,
+		Applier: applier,
 		Stdout:  os.Stdout,
 		Stderr:  os.Stderr,
 	}))

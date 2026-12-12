@@ -21,7 +21,9 @@ import (
 const (
 	ExitOK         = 0
 	ExitUsage      = 1
+	ExitSkipped    = 2
 	ExitPermission = 3
+	ExitFailed     = 4
 )
 
 // Scanner runs a scan. scan.Service satisfies it.
@@ -35,23 +37,33 @@ type Env struct {
 	Cwd     string
 	Now     func() time.Time
 	Scanner Scanner
+	Applier Applier
 	Stdout  io.Writer
 	Stderr  io.Writer
 }
 
-const usage = `devsweep finds developer junk that is safe to reclaim. It never modifies anything.
+const usage = `devsweep finds developer junk that is safe to reclaim.
 
 Usage:
   devsweep scan [--root PATH ...] [--json] [--min-idle-days N]
+  devsweep apply --plan PATH [--yes] [--json] (ID... | --all-safe)
   devsweep help
 
-Flags for scan:
+Flags for scan (read-only):
   --root PATH          directory to scan; repeatable (default ~/Development)
   --json               print a single JSON document (schema_version 1)
   --min-idle-days N    days a worktree must be idle to be safe (default 3)
 
+Flags for apply (dry run unless --yes):
+  --plan PATH          plan written by "devsweep scan --json"
+  --all-safe           every candidate whose plan verdict is safe
+  --yes                actually remove; without it nothing is changed
+  --json               stream NDJSON events (start, candidate, done)
+
 Exit codes:
-  0 ok, 1 usage error, 3 permission errors encountered (partial results printed)
+  scan:  0 ok, 1 usage error, 3 permission errors encountered (partial results printed)
+  apply: 0 all handled, 1 usage error, 2 some skipped (state changed, no longer safe,
+         unknown id), 3 permission error, 4 some failed during execution
 `
 
 // Run executes the CLI and returns the process exit code.
@@ -66,6 +78,8 @@ func Run(args []string, env Env) int {
 		return ExitOK
 	case "scan":
 		return runScan(args[1:], env)
+	case "apply":
+		return runApply(args[1:], env)
 	}
 	fmt.Fprintf(env.Stderr, "devsweep: unknown command %q\n\n%s", args[0], usage)
 	return ExitUsage

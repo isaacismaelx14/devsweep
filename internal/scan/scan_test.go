@@ -415,3 +415,92 @@ func TestCandidatesAreSortedByPath(t *testing.T) {
 		}
 	}
 }
+
+func TestClassifyAgreesWithScanForEveryCandidate(t *testing.T) {
+	root := testgit.TempDir(t)
+	home := testgit.TempDir(t)
+	main := filepath.Join(root, "app")
+	testgit.InitRepo(t, main)
+	testgit.WriteFile(t, filepath.Join(main, ".gitignore"), "node_modules/\n.claude/\n")
+	testgit.Run(t, main, "add", ".gitignore")
+	testgit.Run(t, main, "commit", "-q", "-m", "ignore")
+	clean := filepath.Join(root, "clean")
+	dirty := filepath.Join(root, "dirty")
+	locked := filepath.Join(root, "locked")
+	nested := filepath.Join(main, ".claude", "worktrees", "agent")
+	for i, wt := range []string{clean, dirty, locked, nested} {
+		testgit.AddWorktree(t, main, wt, "b"+string(rune('a'+i)))
+		testgit.WriteFile(t, filepath.Join(wt, "node_modules", "x.js"), "x")
+	}
+	testgit.WriteFile(t, filepath.Join(dirty, "README"), "wip\n")
+	testgit.Run(t, main, "worktree", "lock", locked)
+	testgit.WriteFile(t, filepath.Join(main, "web", "node_modules", "x.js"), "x")
+	testgit.WriteFile(t, filepath.Join(root, "plain", "node_modules", "x.js"), "x")
+	testgit.WriteFile(t, filepath.Join(home, ".npm", "_cacache", "i"), "i")
+	moved := filepath.Join(root, "moved-main")
+	other := filepath.Join(root, "other")
+	testgit.InitRepo(t, other)
+	broken := filepath.Join(root, "broken")
+	testgit.AddWorktree(t, other, broken, "broken")
+	if err := os.Rename(other, moved); err != nil {
+		t.Fatal(err)
+	}
+	busy := fakeProcs{procs: []cleanup.Process{{PID: 3, Command: "zsh", Cwd: filepath.Join(main, "web")}}}
+
+	for _, days := range []int{1, 10, 20} {
+		opts := scan.Options{Roots: []string{root}, Home: home, Policy: cleanup.DefaultPolicy(), Now: later(days)}
+		svc := service(busy)
+		plan := svc.Run(opts)
+		checked := 0
+		for _, c := range plan.Candidates {
+			if _, err := os.Lstat(c.Path); err != nil {
+				continue // registered-but-missing worktrees have nothing to classify
+			}
+			got, err := svc.Classify(opts, c.Kind, c.Path)
+			if err != nil {
+				t.Fatalf("day %d: classify %s %s: %v", days, c.Kind, c.Path, err)
+			}
+			if got.ID != c.ID || got.Verdict != c.Verdict || got.Reason != c.Reason {
+				t.Errorf("day %d: %s %s: classify = %s %q, scan = %s %q",
+					days, c.Kind, c.Path, got.Verdict, got.Reason, c.Verdict, c.Reason)
+			}
+			checked++
+		}
+		if checked < 12 {
+			t.Fatalf("day %d: only %d candidates checked:%s", days, checked, describe(plan))
+		}
+	}
+}
+
+func TestClassifyRejectsPathsScanWouldNotReport(t *testing.T) {
+	root, main, wt := layout(t)
+	home := testgit.TempDir(t)
+	testgit.WriteFile(t, filepath.Join(root, "plain", "src", "x.js"), "x")
+	outside := testgit.TempDir(t)
+	testgit.WriteFile(t, filepath.Join(outside, "node_modules", "x.js"), "x")
+	opts := scan.Options{Roots: []string{root}, Home: home, Policy: cleanup.DefaultPolicy(), Now: later(10)}
+	svc := service(fakeProcs{})
+
+	tests := []struct {
+		name string
+		kind cleanup.Kind
+		path string
+	}{
+		{"main repo as worktree", cleanup.KindWorktree, main},
+		{"plain dir as worktree", cleanup.KindWorktree, filepath.Join(root, "plain")},
+		{"missing worktree", cleanup.KindWorktree, filepath.Join(root, "gone")},
+		{"worktree outside roots", cleanup.KindWorktree, outside},
+		{"node_modules outside roots", cleanup.KindNodeModules, filepath.Join(outside, "node_modules")},
+		{"wrong basename", cleanup.KindNodeModules, filepath.Join(root, "plain", "src")},
+		{"unknown cache", cleanup.KindCache, filepath.Join(home, ".npm")},
+		{"missing known cache", cleanup.KindCache, filepath.Join(home, ".cache", "uv")},
+		{"unknown kind", cleanup.Kind("docker"), wt},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if c, err := svc.Classify(opts, tt.kind, tt.path); err == nil {
+				t.Fatalf("expected error, got %+v", c)
+			}
+		})
+	}
+}

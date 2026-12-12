@@ -1,0 +1,307 @@
+package apply
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/isaacismaelx14/devsweep/internal/adapters/fsys"
+	"github.com/isaacismaelx14/devsweep/internal/cleanup"
+	"github.com/isaacismaelx14/devsweep/internal/scan"
+	"github.com/isaacismaelx14/devsweep/internal/testgit"
+)
+
+type fakeClassifier struct {
+	verdicts map[string]cleanup.Verdict
+	err      error
+	calls    []string
+	gotOpts  scan.Options
+}
+
+func (f *fakeClassifier) Classify(o scan.Options, kind cleanup.Kind, path string) (cleanup.Candidate, error) {
+	f.calls = append(f.calls, path)
+	f.gotOpts = o
+	if f.err != nil {
+		return cleanup.Candidate{}, f.err
+	}
+	v, ok := f.verdicts[path]
+	if !ok {
+		v = cleanup.Safe
+	}
+	return cleanup.Candidate{ID: cleanup.NewID(kind, path), Kind: kind, Path: path, Verdict: v, Reason: "fresh " + string(v)}, nil
+}
+
+type fakeExecutor struct {
+	calls []string
+	err   error
+}
+
+func (f *fakeExecutor) RemoveWorktree(main, path string) error {
+	f.calls = append(f.calls, "worktree "+main+" "+path)
+	return f.err
+}
+
+func (f *fakeExecutor) RemoveNodeModules(path string) error {
+	f.calls = append(f.calls, "node_modules "+path)
+	return f.err
+}
+
+func (f *fakeExecutor) CleanCache(c cleanup.CacheSpec) error {
+	f.calls = append(f.calls, "cache "+c.Tool+" "+c.Path)
+	return f.err
+}
+
+// fakeGit reports every directory as a healthy linked worktree of main.
+type fakeGit struct {
+	scan.Git
+	main     string
+	backLink string // overrides the back link when set
+}
+
+func (g fakeGit) ReadLink(dir string) (scan.WorktreeLink, error) {
+	return scan.WorktreeLink{GitFile: filepath.Join(dir, ".git"), GitDir: "/meta/" + filepath.Base(dir), GitDirExists: true, Linked: true}, nil
+}
+
+func (g fakeGit) ReadMetadata(gitDir string) (scan.Metadata, error) {
+	back := g.backLink
+	if back == "" {
+		back = filepath.Join(filepath.Dir(g.main), filepath.Base(gitDir), ".git")
+	}
+	return scan.Metadata{GitDir: gitDir, CommonDir: filepath.Join(g.main, ".git"), BackLink: back}, nil
+}
+
+type recorder struct {
+	total    int
+	outcomes []Outcome
+	summary  *Summary
+}
+
+func (r *recorder) Start(total int)     { r.total = total }
+func (r *recorder) Candidate(o Outcome) { r.outcomes = append(r.outcomes, o) }
+func (r *recorder) Done(s Summary)      { r.summary = &s }
+
+type fixture struct {
+	root, home string
+	plan       scan.Plan
+	cls        *fakeClassifier
+	exec       *fakeExecutor
+	svc        Service
+}
+
+func cand(kind cleanup.Kind, path string, v cleanup.Verdict, bytes int64) cleanup.Candidate {
+	return cleanup.Candidate{ID: cleanup.NewID(kind, path), Kind: kind, Path: path, Verdict: v, Bytes: bytes}
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	root := testgit.TempDir(t)
+	home := testgit.TempDir(t)
+	for _, d := range []string{"app/node_modules", "wt/node_modules", "kept/node_modules"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testgit.WriteFile(t, filepath.Join(root, "wt", ".git"), "gitdir: /meta/wt\n")
+	testgit.WriteFile(t, filepath.Join(home, ".cache", "uv", "x"), "x")
+	f := &fixture{root: root, home: home, cls: &fakeClassifier{}, exec: &fakeExecutor{}}
+	f.plan = scan.Plan{
+		SchemaVersion: 1,
+		Roots:         []string{root},
+		Policy:        cleanup.Policy{MinIdle: 5 * cleanup.Day, RepoMinIdle: 14 * cleanup.Day},
+		Candidates: []cleanup.Candidate{
+			cand(cleanup.KindNodeModules, filepath.Join(root, "app/node_modules"), cleanup.Safe, 100),
+			cand(cleanup.KindWorktree, filepath.Join(root, "wt"), cleanup.Safe, 1000),
+			cand(cleanup.KindNodeModules, filepath.Join(root, "wt/node_modules"), cleanup.Safe, 10),
+			cand(cleanup.KindNodeModules, filepath.Join(root, "kept/node_modules"), cleanup.Keep, 7),
+			cand(cleanup.KindCache, filepath.Join(home, ".cache/uv"), cleanup.Safe, 50),
+		},
+	}
+	f.svc = Service{
+		Classifier: f.cls,
+		FS:         fsys.OS{},
+		Git:        fakeGit{main: filepath.Join(root, "app")},
+		Executor:   f.exec,
+	}
+	return f
+}
+
+func (f *fixture) id(i int) string { return f.plan.Candidates[i].ID }
+
+func (f *fixture) run(execute bool, ids ...string) *recorder {
+	rec := &recorder{}
+	f.svc.Run(Request{
+		Plan: f.plan, IDs: ids, Execute: execute, Home: f.home,
+		Now: func() time.Time { return time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC) },
+	}, rec)
+	return rec
+}
+
+func (r *recorder) only(t *testing.T) Outcome {
+	t.Helper()
+	if len(r.outcomes) != 1 {
+		t.Fatalf("outcomes = %+v, want exactly one", r.outcomes)
+	}
+	return r.outcomes[0]
+}
+
+func TestDryRunReportsWouldRemoveAndExecutesNothing(t *testing.T) {
+	f := newFixture(t)
+	rec := f.run(false, f.id(0))
+	o := rec.only(t)
+	if o.Status != WouldRemove || o.FreedBytes != 100 || o.Reason != "fresh safe" {
+		t.Fatalf("outcome = %+v", o)
+	}
+	if len(f.exec.calls) != 0 {
+		t.Fatalf("dry run executed %v", f.exec.calls)
+	}
+	if rec.total != 1 || rec.summary == nil || rec.summary.WouldRemove != 1 || rec.summary.Removed != 0 || rec.summary.FreedBytes != 100 {
+		t.Fatalf("total %d summary %+v", rec.total, rec.summary)
+	}
+}
+
+func TestExecuteDispatchesPerKind(t *testing.T) {
+	f := newFixture(t)
+	rec := f.run(true, f.id(0), f.id(1), f.id(4))
+	want := []string{
+		"node_modules " + filepath.Join(f.root, "app/node_modules"),
+		"cache uv " + filepath.Join(f.home, ".cache/uv"),
+		"worktree " + filepath.Join(f.root, "app") + " " + filepath.Join(f.root, "wt"),
+	}
+	if strings.Join(f.exec.calls, "|") != strings.Join(want, "|") {
+		t.Fatalf("calls = %v\nwant    %v", f.exec.calls, want)
+	}
+	if rec.summary.Removed != 3 || rec.summary.FreedBytes != 1150 {
+		t.Fatalf("summary = %+v", rec.summary)
+	}
+}
+
+func TestReclassifiesWithPlanPolicyRootsAndFreshClock(t *testing.T) {
+	f := newFixture(t)
+	f.run(false, f.id(0))
+	o := f.cls.gotOpts
+	if o.Policy != f.plan.Policy || o.Home != f.home || len(o.Roots) != 1 || o.Roots[0] != f.root || o.Now.IsZero() {
+		t.Fatalf("classifier options = %+v", o)
+	}
+}
+
+func TestSkips(t *testing.T) {
+	tests := []struct {
+		name   string
+		setup  func(*fixture) []string
+		reason string
+	}{
+		{"unknown id", func(f *fixture) []string { return []string{"deadbeefdeadbeef"} }, "not in plan"},
+		{"tampered id", func(f *fixture) []string {
+			f.plan.Candidates[0].Path = filepath.Join(f.root, "kept/node_modules")
+			return []string{f.id(0)}
+		}, "tampered"},
+		{"not safe in plan", func(f *fixture) []string { return []string{f.id(3)} }, "not safe in the plan"},
+		{"no longer safe", func(f *fixture) []string {
+			f.cls.verdicts = map[string]cleanup.Verdict{filepath.Join(f.root, "app/node_modules"): cleanup.Keep}
+			return []string{f.id(0)}
+		}, "no longer safe: fresh keep"},
+		{"reclassification fails", func(f *fixture) []string {
+			f.cls.err = errors.New("boom")
+			return []string{f.id(0)}
+		}, "boom"},
+		{"path vanished", func(f *fixture) []string {
+			_ = os.RemoveAll(filepath.Join(f.root, "app/node_modules"))
+			return []string{f.id(0)}
+		}, "no longer exists"},
+		{"symlink swapped in", func(f *fixture) []string {
+			p := filepath.Join(f.root, "app/node_modules")
+			_ = os.RemoveAll(p)
+			_ = os.Symlink(f.home, p)
+			return []string{f.id(0)}
+		}, "symlink"},
+		{"parent swapped for symlink", func(f *fixture) []string {
+			app := filepath.Join(f.root, "app")
+			_ = os.Rename(app, filepath.Join(f.root, "app-real"))
+			_ = os.Symlink(filepath.Join(f.root, "app-real"), app)
+			return []string{f.id(0)}
+		}, "parent directory is a symlink"},
+		{"worktree back link changed", func(f *fixture) []string {
+			f.svc.Git = fakeGit{main: filepath.Join(f.root, "app"), backLink: "/elsewhere/.git"}
+			return []string{f.id(1)}
+		}, "points back"},
+		{"tool missing", func(f *fixture) []string {
+			f.exec.err = fmt.Errorf("uv: %w", ErrToolMissing)
+			return []string{f.id(4)}
+		}, "tool not installed"},
+		{"uv locked", func(f *fixture) []string {
+			f.exec.err = fmt.Errorf("uv cache prune: %w", ErrLocked)
+			return []string{f.id(4)}
+		}, "locked by a running uv process"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			ids := tt.setup(f)
+			rec := f.run(true, ids...)
+			o := rec.only(t)
+			if o.Status != Skipped || !strings.Contains(o.Reason, tt.reason) {
+				t.Fatalf("outcome = %+v, want skipped mentioning %q", o, tt.reason)
+			}
+			if o.FreedBytes != 0 || rec.summary.Skipped != 1 || rec.summary.FreedBytes != 0 {
+				t.Errorf("outcome %+v summary %+v", o, rec.summary)
+			}
+			if tt.reason != "tool not installed" && tt.reason != "locked by a running uv process" && len(f.exec.calls) != 0 {
+				t.Errorf("executor must not run, got %v", f.exec.calls)
+			}
+		})
+	}
+}
+
+func TestExecutionFailures(t *testing.T) {
+	tests := []struct {
+		name       string
+		err        error
+		permission bool
+	}{
+		{"generic failure", errors.New("git worktree remove: fatal: contains modified files"), false},
+		{"permission failure", &fs.PathError{Op: "unlinkat", Path: "/x", Err: fs.ErrPermission}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.exec.err = tt.err
+			rec := f.run(true, f.id(0))
+			o := rec.only(t)
+			if o.Status != Failed || o.Permission != tt.permission || !strings.Contains(o.Reason, tt.err.Error()) {
+				t.Fatalf("outcome = %+v", o)
+			}
+			if rec.summary.Failed != 1 || (rec.summary.PermissionDenied == 1) != tt.permission {
+				t.Fatalf("summary = %+v", rec.summary)
+			}
+		})
+	}
+}
+
+func TestAllSafeSelectsSafeCandidatesNestedFirst(t *testing.T) {
+	f := newFixture(t)
+	rec := &recorder{}
+	f.svc.Run(Request{Plan: f.plan, AllSafe: true, Execute: false, Home: f.home, Now: time.Now}, rec)
+	var paths []string
+	for _, o := range rec.outcomes {
+		paths = append(paths, strings.TrimPrefix(strings.TrimPrefix(o.Path, f.root), f.home))
+	}
+	// root and home are sibling temp dirs (…/001, …/002) at the same depth.
+	want := []string{"/app/node_modules", "/wt/node_modules", "/.cache/uv", "/wt"}
+	if strings.Join(paths, ",") != strings.Join(want, ",") {
+		t.Fatalf("order = %v, want %v (deepest first, keep excluded)", paths, want)
+	}
+	if rec.total != 4 {
+		t.Fatalf("total = %d", rec.total)
+	}
+}
+
+func TestDuplicateIDsAreHandledOnce(t *testing.T) {
+	f := newFixture(t)
+	rec := f.run(false, f.id(0), f.id(0))
+	rec.only(t)
+}

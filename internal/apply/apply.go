@@ -1,0 +1,287 @@
+// Package apply is the use case that reclaims space from a previously generated plan.
+// Every candidate is re-verified from scratch, immediately before acting on it, with
+// the same rules the scan used; the plan itself is never trusted.
+package apply
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/isaacismaelx14/devsweep/internal/cleanup"
+	"github.com/isaacismaelx14/devsweep/internal/scan"
+)
+
+// Sentinel errors an Executor wraps to signal a skip instead of a failure.
+var (
+	ErrToolMissing = errors.New("tool not installed")
+	ErrLocked      = errors.New("locked by a running uv process")
+)
+
+// Classifier re-classifies one path with the scan's rules. scan.Service satisfies it.
+type Classifier interface {
+	Classify(o scan.Options, kind cleanup.Kind, path string) (cleanup.Candidate, error)
+}
+
+// Executor performs the irreversible actions.
+type Executor interface {
+	// RemoveWorktree must use `git worktree remove` without --force.
+	RemoveWorktree(mainRepo, path string) error
+	RemoveNodeModules(path string) error
+	CleanCache(c cleanup.CacheSpec) error
+}
+
+// Status is the outcome of one candidate.
+type Status string
+
+const (
+	WouldRemove Status = "would_remove"
+	Removed     Status = "removed"
+	Skipped     Status = "skipped"
+	Failed      Status = "failed"
+)
+
+// Outcome is reported once per requested candidate.
+type Outcome struct {
+	ID     string
+	Path   string
+	Kind   cleanup.Kind
+	Status Status
+	Reason string
+	// FreedBytes is the planned unique size for removed / would_remove, else 0.
+	FreedBytes int64
+	// Permission is true when the OS denied access.
+	Permission bool
+}
+
+// Summary aggregates all outcomes.
+type Summary struct {
+	DryRun           bool
+	Removed          int
+	WouldRemove      int
+	Skipped          int
+	Failed           int
+	PermissionDenied int
+	FreedBytes       int64
+}
+
+// Reporter receives progress as it happens.
+type Reporter interface {
+	Start(total int)
+	Candidate(o Outcome)
+	Done(s Summary)
+}
+
+// Request selects candidates from a plan.
+type Request struct {
+	Plan    scan.Plan
+	IDs     []string
+	AllSafe bool
+	// Execute is false for a dry run.
+	Execute bool
+	Home    string
+	Now     func() time.Time
+}
+
+// Service wires the ports used by apply.
+type Service struct {
+	Classifier Classifier
+	FS         scan.FileSystem
+	Git        scan.Git
+	Executor   Executor
+}
+
+// Run handles every selected candidate and returns the summary.
+func (s Service) Run(req Request, rep Reporter) Summary {
+	unknown, selected := selectCandidates(req)
+	sum := Summary{DryRun: !req.Execute}
+	rep.Start(len(unknown) + len(selected))
+	for _, id := range unknown {
+		s.report(rep, &sum, Outcome{ID: id, Status: Skipped, Reason: "id not in plan"})
+	}
+	for _, c := range selected {
+		s.report(rep, &sum, s.handle(req, c))
+	}
+	rep.Done(sum)
+	return sum
+}
+
+func (s Service) report(rep Reporter, sum *Summary, o Outcome) {
+	switch o.Status {
+	case Removed:
+		sum.Removed++
+	case WouldRemove:
+		sum.WouldRemove++
+	case Skipped:
+		sum.Skipped++
+	case Failed:
+		sum.Failed++
+	}
+	if o.Permission {
+		sum.PermissionDenied++
+	}
+	sum.FreedBytes += o.FreedBytes
+	rep.Candidate(o)
+}
+
+// selectCandidates resolves IDs (deduplicated) and orders candidates deepest first, so
+// a nested node_modules is handled before the worktree that contains it.
+func selectCandidates(req Request) (unknown []string, selected []cleanup.Candidate) {
+	byID := make(map[string]cleanup.Candidate, len(req.Plan.Candidates))
+	for _, c := range req.Plan.Candidates {
+		if _, dup := byID[c.ID]; !dup {
+			byID[c.ID] = c
+		}
+	}
+	if req.AllSafe {
+		for _, c := range req.Plan.Candidates {
+			if c.Verdict == cleanup.Safe {
+				selected = append(selected, c)
+			}
+		}
+	} else {
+		seen := map[string]bool{}
+		for _, id := range req.IDs {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			if c, ok := byID[id]; ok {
+				selected = append(selected, c)
+			} else {
+				unknown = append(unknown, id)
+			}
+		}
+	}
+	sort.SliceStable(selected, func(i, j int) bool {
+		di, dj := strings.Count(selected[i].Path, "/"), strings.Count(selected[j].Path, "/")
+		if di != dj {
+			return di > dj
+		}
+		return selected[i].Path < selected[j].Path
+	})
+	return unknown, selected
+}
+
+func (s Service) handle(req Request, c cleanup.Candidate) Outcome {
+	o := Outcome{ID: c.ID, Path: c.Path, Kind: c.Kind, Status: Skipped}
+	if cleanup.NewID(c.Kind, c.Path) != c.ID {
+		o.Reason = "plan entry tampered: id does not match kind and path"
+		return o
+	}
+	if c.Verdict != cleanup.Safe {
+		o.Reason = fmt.Sprintf("not safe in the plan (%s)", c.Verdict)
+		return o
+	}
+
+	target, err := s.inspect(c)
+	if err != nil {
+		o.Reason, o.Permission = "cannot inspect path: "+err.Error(), errors.Is(err, fs.ErrPermission)
+		return o
+	}
+	if err := cleanup.CheckRemovable(target, cleanup.GuardEnv{Roots: req.Plan.Roots, Home: req.Home}); err != nil {
+		o.Reason = "guard: " + err.Error()
+		return o
+	}
+
+	opts := scan.Options{Roots: req.Plan.Roots, Home: req.Home, Policy: req.Plan.Policy, Now: req.Now()}
+	fresh, err := s.Classifier.Classify(opts, c.Kind, c.Path)
+	if err != nil {
+		o.Reason = "re-classification failed: " + err.Error()
+		return o
+	}
+	if fresh.Verdict != cleanup.Safe {
+		o.Reason = "no longer safe: " + fresh.Reason
+		return o
+	}
+	o.Reason = fresh.Reason
+
+	if !req.Execute {
+		o.Status, o.FreedBytes = WouldRemove, c.Bytes
+		return o
+	}
+	if err := s.execute(c, target, req.Home); err != nil {
+		switch {
+		case errors.Is(err, ErrToolMissing):
+			o.Reason = ErrToolMissing.Error()
+		case errors.Is(err, ErrLocked):
+			o.Reason = ErrLocked.Error()
+		default:
+			o.Status, o.Reason, o.Permission = Failed, err.Error(), errors.Is(err, fs.ErrPermission)
+		}
+		return o
+	}
+	o.Status, o.FreedBytes = Removed, c.Bytes
+	return o
+}
+
+func (s Service) execute(c cleanup.Candidate, t cleanup.Target, home string) error {
+	switch c.Kind {
+	case cleanup.KindWorktree:
+		return s.Executor.RemoveWorktree(t.MainRepo, c.Path)
+	case cleanup.KindNodeModules:
+		return s.Executor.RemoveNodeModules(c.Path)
+	case cleanup.KindCache:
+		for _, spec := range cleanup.KnownCaches(home) {
+			if spec.Path == c.Path {
+				return s.Executor.CleanCache(spec)
+			}
+		}
+	}
+	return fmt.Errorf("no action for %s %s", c.Kind, c.Path)
+}
+
+// inspect gathers the live facts the pure guard needs. It never follows symlinks.
+func (s Service) inspect(c cleanup.Candidate) (cleanup.Target, error) {
+	t := cleanup.Target{Kind: c.Kind, Path: c.Path}
+	if !filepath.IsAbs(c.Path) {
+		return t, nil // the guard refuses it
+	}
+	fi, err := s.FS.Lstat(c.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return t, nil
+	}
+	if err != nil {
+		return t, err
+	}
+	t.Exists = true
+	t.IsSymlink = fi.Mode()&fs.ModeSymlink != 0
+	t.IsDir = fi.IsDir()
+	parent := filepath.Dir(c.Path)
+	real, err := s.FS.RealPath(parent)
+	t.SymlinkInParents = err != nil || real != parent
+
+	if c.Kind != cleanup.KindWorktree || !t.IsDir || t.IsSymlink {
+		return t, nil
+	}
+	gfi, err := s.FS.Lstat(filepath.Join(c.Path, ".git"))
+	if err != nil || !gfi.Mode().IsRegular() {
+		return t, nil
+	}
+	link, err := s.Git.ReadLink(c.Path)
+	if err != nil || !link.GitDirExists || !link.Linked {
+		return t, nil
+	}
+	t.LinkedWorktree = true
+	md, err := s.Git.ReadMetadata(link.GitDir)
+	if err != nil {
+		return t, nil
+	}
+	t.BackLinkOK = s.canon(md.BackLink) == s.canon(link.GitFile)
+	t.MainRepo = scan.MainRepoDir(md.CommonDir)
+	return t, nil
+}
+
+func (s Service) canon(p string) string {
+	if p == "" {
+		return ""
+	}
+	if real, err := s.FS.RealPath(p); err == nil {
+		return real
+	}
+	return filepath.Clean(p)
+}

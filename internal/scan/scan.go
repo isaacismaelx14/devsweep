@@ -5,6 +5,7 @@ package scan
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"path/filepath"
 	"sort"
@@ -70,9 +71,8 @@ type Service struct {
 	NewSizer func() Sizer
 }
 
-// Run performs a read-only scan.
-func (s Service) Run(o Options) Plan {
-	r := &runner{
+func newRunner(s Service, o Options) *runner {
+	return &runner{
 		svc:     s,
 		opts:    o,
 		skip:    map[string]struct{}{},
@@ -86,6 +86,102 @@ func (s Service) Run(o Options) Plan {
 			Errors:        []ScanError{},
 		},
 	}
+}
+
+// Classify re-classifies a single path from scratch with the same rules and pipeline
+// as Run, without walking or measuring. Bytes is left at zero. It returns an error
+// when the path is not something Run would report under o.Roots / o.Home.
+func (s Service) Classify(o Options, kind cleanup.Kind, path string) (cleanup.Candidate, error) {
+	path = filepath.Clean(path)
+	r := newRunner(s, o)
+	switch kind {
+	case cleanup.KindCache:
+		var spec *cleanup.CacheSpec
+		for _, c := range r.existingCaches() {
+			if c.Path == path {
+				spec = &c
+			}
+		}
+		if spec == nil {
+			return cleanup.Candidate{}, fmt.Errorf("%s is not an existing known cache", path)
+		}
+		r.classifyCaches([]cleanup.CacheSpec{*spec})
+	case cleanup.KindWorktree:
+		if _, err := r.rootOf(path); err != nil {
+			return cleanup.Candidate{}, err
+		}
+		fi, err := s.FS.Lstat(filepath.Join(path, ".git"))
+		if err != nil {
+			return cleanup.Candidate{}, err
+		}
+		if own := r.enterRepo(path, fs.FileInfoToDirEntry(fi), nil); own == nil || own.kind != cleanup.OwnerWorktree {
+			return cleanup.Candidate{}, fmt.Errorf("%s is not a linked worktree", path)
+		}
+		r.listProcesses()
+		r.classifyWorktrees()
+	case cleanup.KindNodeModules:
+		if filepath.Base(path) != "node_modules" {
+			return cleanup.Candidate{}, fmt.Errorf("%s is not a node_modules directory", path)
+		}
+		root, err := r.rootOf(path)
+		if err != nil {
+			return cleanup.Candidate{}, err
+		}
+		fi, err := s.FS.Lstat(path)
+		if err != nil {
+			return cleanup.Candidate{}, err
+		}
+		if !fi.IsDir() {
+			return cleanup.Candidate{}, fmt.Errorf("%s is not a directory", path)
+		}
+		r.nms = []*nodeModules{{path: path, owner: r.ownerOf(filepath.Dir(path), root)}}
+		r.listProcesses()
+		r.readMainRepos()
+		r.classifyWorktrees()
+		r.classifyNodeModules()
+	default:
+		return cleanup.Candidate{}, fmt.Errorf("unknown kind %q", kind)
+	}
+	for _, p := range r.pending {
+		if p.cand.Kind == kind && p.cand.Path == path {
+			c := p.cand
+			c.ID = cleanup.NewID(kind, path)
+			return c, nil
+		}
+	}
+	return cleanup.Candidate{}, fmt.Errorf("%s was not classified", path)
+}
+
+// rootOf returns the root strictly containing path.
+func (r *runner) rootOf(path string) (string, error) {
+	for _, root := range r.opts.Roots {
+		root = filepath.Clean(root)
+		if path != root && within(path, root) {
+			return root, nil
+		}
+	}
+	return "", fmt.Errorf("%s is outside the scan roots", path)
+}
+
+// ownerOf finds the nearest repo root at or above dir, but not above root: the same
+// owner the walk would have assigned.
+func (r *runner) ownerOf(dir, root string) *owner {
+	for d := dir; ; d = filepath.Dir(d) {
+		if fi, err := r.svc.FS.Lstat(filepath.Join(d, ".git")); err == nil {
+			if own := r.enterRepo(d, fs.FileInfoToDirEntry(fi), nil); own != nil {
+				return own
+			}
+		}
+		if d == root || d == filepath.Dir(d) {
+			break
+		}
+	}
+	return &owner{path: dir, kind: cleanup.OwnerPlain}
+}
+
+// Run performs a read-only scan.
+func (s Service) Run(o Options) Plan {
+	r := newRunner(s, o)
 	caches := r.existingCaches()
 	for _, root := range r.resolveRoots() {
 		r.walk(root, nil)
@@ -328,7 +424,10 @@ func (r *runner) canon(p string) string {
 	return filepath.Clean(p)
 }
 
-func (r *runner) mainOf(commonDir string) string {
+func (r *runner) mainOf(commonDir string) string { return MainRepoDir(commonDir) }
+
+// MainRepoDir maps a common git dir to the main repository's directory.
+func MainRepoDir(commonDir string) string {
 	if commonDir == "" {
 		return ""
 	}
