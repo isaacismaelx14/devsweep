@@ -93,6 +93,9 @@ type Service struct {
 	FS         scan.FileSystem
 	Git        scan.Git
 	Executor   Executor
+	// Procs, when set, lets a cache whose cleanup waits on a lock (uv) be skipped at
+	// once while its tool runs, instead of waiting for the lock timeout.
+	Procs scan.ProcessLister
 }
 
 // Run handles every selected candidate and returns the summary.
@@ -199,6 +202,10 @@ func (s Service) handle(req Request, c cleanup.Candidate) Outcome {
 		return o
 	}
 	o.Reason = fresh.Reason
+	if busy := s.cacheBusy(c, req.Home); len(busy) > 0 {
+		o.Reason = fmt.Sprintf("%s (pid %d %s)", ErrLocked, busy[0].PID, busy[0].Command)
+		return o
+	}
 
 	if !req.Execute {
 		o.Status, o.FreedBytes = WouldRemove, c.Bytes
@@ -219,6 +226,32 @@ func (s Service) handle(req Request, c cleanup.Candidate) Outcome {
 	return o
 }
 
+// cacheBusy lists running processes that hold the lock of a cache candidate. When
+// processes cannot be listed it returns nothing and the tool's own lock timeout applies.
+func (s Service) cacheBusy(c cleanup.Candidate, home string) []cleanup.Process {
+	if s.Procs == nil || c.Kind != cleanup.KindCache {
+		return nil
+	}
+	spec, ok := cacheSpec(c.Path, home)
+	if !ok || !cleanup.CacheUsesLock(spec.Tool) {
+		return nil
+	}
+	procs, err := s.Procs.List()
+	if err != nil {
+		return nil
+	}
+	return cleanup.CacheBusy(spec.Tool, procs)
+}
+
+func cacheSpec(path, home string) (cleanup.CacheSpec, bool) {
+	for _, spec := range cleanup.KnownCaches(home) {
+		if spec.Path == path {
+			return spec, true
+		}
+	}
+	return cleanup.CacheSpec{}, false
+}
+
 func (s Service) execute(c cleanup.Candidate, t cleanup.Target, home string) error {
 	switch c.Kind {
 	case cleanup.KindWorktree:
@@ -226,10 +259,8 @@ func (s Service) execute(c cleanup.Candidate, t cleanup.Target, home string) err
 	case cleanup.KindNodeModules:
 		return s.Executor.RemoveNodeModules(c.Path)
 	case cleanup.KindCache:
-		for _, spec := range cleanup.KnownCaches(home) {
-			if spec.Path == c.Path {
-				return s.Executor.CleanCache(spec)
-			}
+		if spec, ok := cacheSpec(c.Path, home); ok {
+			return s.Executor.CleanCache(spec)
 		}
 	}
 	return fmt.Errorf("no action for %s %s", c.Kind, c.Path)

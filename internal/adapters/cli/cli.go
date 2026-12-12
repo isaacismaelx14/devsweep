@@ -7,7 +7,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -53,6 +55,9 @@ Flags for scan (read-only):
   --root PATH          directory to scan; repeatable (default ~/Development)
   --json               print a single JSON document (schema_version 1)
   --min-idle-days N    days a worktree must be idle to be safe (default 3)
+  --jobs N             concurrent git/sizing workers (default: 2 x CPUs)
+  --timings            print per-phase wall times to stderr
+  --profile PATH       write a CPU profile (pprof) to PATH
 
 Flags for apply (dry run unless --yes):
   --plan PATH          plan written by "devsweep scan --json"
@@ -103,6 +108,9 @@ func runScan(args []string, env Env) int {
 	fs.Var(&roots, "root", "")
 	asJSON := fs.Bool("json", false, "")
 	minIdle := fs.Int("min-idle-days", 3, "")
+	jobs := fs.Int("jobs", 0, "")
+	timings := fs.Bool("timings", false, "")
+	profile := fs.String("profile", "", "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(env.Stdout, usage)
@@ -116,6 +124,18 @@ func runScan(args []string, env Env) int {
 	if *minIdle < 0 {
 		return usageError(env, "--min-idle-days must be >= 0")
 	}
+	jobsSet := false
+	fs.Visit(func(f *flag.Flag) { jobsSet = jobsSet || f.Name == "jobs" })
+	if jobsSet && *jobs < 1 {
+		return usageError(env, "--jobs must be >= 1")
+	}
+	if *profile != "" {
+		stop, err := startCPUProfile(absPath(*profile, env.Home, env.Cwd))
+		if err != nil {
+			return usageError(env, err.Error())
+		}
+		defer stop()
+	}
 	if len(roots) == 0 {
 		roots = rootsFlag{filepath.Join(env.Home, "Development")}
 	}
@@ -126,7 +146,10 @@ func runScan(args []string, env Env) int {
 
 	policy := cleanup.DefaultPolicy()
 	policy.MinIdle = time.Duration(*minIdle) * cleanup.Day
-	plan := env.Scanner.Run(scan.Options{Roots: resolved, Home: env.Home, Policy: policy, Now: env.Now()})
+	plan := env.Scanner.Run(scan.Options{Roots: resolved, Home: env.Home, Policy: policy, Now: env.Now(), Jobs: *jobs})
+	if *timings {
+		writeTimings(env.Stderr, plan.Timings)
+	}
 
 	if *asJSON {
 		if err := writeJSON(env.Stdout, plan); err != nil {
@@ -270,4 +293,28 @@ func HumanBytes(n int64) string {
 		i++
 	}
 	return fmt.Sprintf("%.1f %s", v, units[i])
+}
+
+func startCPUProfile(path string) (func(), error) {
+	f, err := os.Create(path)
+	if err != nil {
+		return nil, fmt.Errorf("cannot create profile: %w", err)
+	}
+	if err := pprof.StartCPUProfile(f); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("cannot start profile: %w", err)
+	}
+	return func() {
+		pprof.StopCPUProfile()
+		_ = f.Close()
+	}, nil
+}
+
+func writeTimings(w io.Writer, phases []scan.PhaseTiming) {
+	var total time.Duration
+	for _, p := range phases {
+		fmt.Fprintf(w, "timing %-8s %s\n", p.Name, p.Duration.Round(time.Millisecond))
+		total += p.Duration
+	}
+	fmt.Fprintf(w, "timing %-8s %s\n", "total", total.Round(time.Millisecond))
 }

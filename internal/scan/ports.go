@@ -16,10 +16,30 @@ type FileSystem interface {
 	RealPath(path string) (string, error)
 }
 
-// Sizer measures unique allocated bytes. One Sizer is used per scan so that each
-// (device, inode) pair is counted once across all candidates.
+// SizeRequest is one tree to measure; Exclude lists subtrees to skip.
+type SizeRequest struct {
+	Path    string
+	Exclude []string
+}
+
+// SizeResult is the unique size of one request. Errs are sorted.
+type SizeResult struct {
+	Usage cleanup.Usage
+	Errs  []error
+}
+
+// Sizer measures unique allocated bytes in two steps, so the expensive walk can start
+// before verdicts (and therefore attribution priority) are known.
 type Sizer interface {
-	Measure(path string, exclude []string) (cleanup.Usage, []error)
+	// Collect walks every request with at most jobs concurrent walkers.
+	Collect(reqs []SizeRequest, jobs int) SizeCollection
+}
+
+// SizeCollection attributes collected inodes. Each (device, inode) pair is counted
+// once, for the first request in priority order that contains it, whatever the
+// concurrency used to collect. Results are indexed like the requests.
+type SizeCollection interface {
+	Attribute(priority []int) []SizeResult
 }
 
 // WorktreeLink is what a directory's `.git` file says.

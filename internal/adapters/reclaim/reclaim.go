@@ -54,7 +54,7 @@ type Executor struct {
 func New() Executor { return Executor{Runner: ExecRunner{}, BaseEnv: os.Environ()} }
 
 // uvLockTimeoutSeconds bounds how long `uv cache prune` waits for a running uv process.
-const uvLockTimeoutSeconds = "30"
+const uvLockTimeoutSeconds = "5"
 
 var uvLocked = regexp.MustCompile(`(?i)\block\b|timed out|timeout`)
 

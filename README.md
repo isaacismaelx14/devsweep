@@ -16,6 +16,9 @@ devsweep scan                                   # scans ~/Development, prints a 
 devsweep scan --root ~/code --root ~/work       # --root can be repeated
 devsweep scan --json > plan.json                # one JSON document on stdout
 devsweep scan --min-idle-days 7                 # default 3 (applies to worktrees)
+devsweep scan --jobs 4                          # concurrency bound; default 2 x GOMAXPROCS
+devsweep scan --timings                         # phase timings on stderr (stdout unchanged)
+devsweep scan --profile cpu.pprof               # CPU profile; inspect with `go tool pprof`
 
 devsweep apply --plan plan.json ID...           # dry run: reports what it WOULD do
 devsweep apply --plan plan.json --all-safe      # dry run over every safe candidate
@@ -67,7 +70,7 @@ When several conditions hold, the highest code wins: 4, then 3, then 2.
    | node_modules | The tree is removed. Symlinks inside it are removed, not followed. |
    | pnpm store | `pnpm store prune` |
    | `~/.npm/_cacache` | `npm cache clean --force` |
-   | `~/.cache/uv` | `uv cache prune`, **without `--force`**, with `UV_LOCK_TIMEOUT=30`. If uv reports the lock or a timeout, the cache is skipped with "locked by a running uv process". |
+   | `~/.cache/uv` | `uv cache prune`, **without `--force`**. If a `uv` or `uvx` process is running (from `lsof`), the cache is skipped at once with "locked by a running uv process", in dry runs too. Otherwise prune runs with `UV_LOCK_TIMEOUT=5`, and a lock or timeout reported by uv is skipped with the same reason. |
    | Homebrew | `brew cleanup -s --prune=all` with `HOMEBREW_NO_AUTOREMOVE=1`, so formulae are never autoremoved. Note that this also prunes old formula versions. |
    | bun cache, Xcode DerivedData | The directory's contents are removed. The directory itself is kept. |
 
@@ -170,11 +173,24 @@ The future menu-bar app relies on this document, so treat it as a public contrac
    - `~/Library/pnpm/store`
 
    The evidence suggests each tool's own clean command. For uv, it warns that a running uv process holds a lock and that a forced clean breaks running uvx-based tools.
+
+   The pnpm store is reported with `bytes: 0` and is not walked. Projects import packages from it as APFS clones (`nlink=1`) or hardlinks, so its disk usage says nothing about what `pnpm store prune` frees: prune only removes packages no project references, in the store version the installed pnpm uses. The evidence lists the store versions present (for example `v3, v10, v11`); older versions are never pruned by a newer pnpm.
 9. **Walking.** devsweep:
    - Never follows symlinks. Only the `--root` paths themselves are resolved.
    - Never descends into `node_modules` or `.git`.
    - Skips `.Trash`, `.Trashes` and `~/Library`, except for the explicit cache paths above.
    - Records paths the OS denies in `errors` and keeps going.
+
+## Performance
+
+`scan` walks discovery, runs `git status` and sizes trees with a bounded pool of `--jobs` workers (default `2 x GOMAXPROCS`; the work is syscall-bound). Sizing starts right after discovery and overlaps `lsof` and the git phase.
+
+The output does not depend on `--jobs`:
+
+- Discovery results are merged in directory-entry order, and git facts are applied in walk order.
+- Sizing has two steps. Concurrent walkers add up blocks of files with one link and record files with several links. Then a sequential pass attributes each shared `(device, inode)` to the first candidate in priority order (non-safe first, then by path).
+
+`--timings` prints the duration of each phase (`walk`, `lsof`, `git`, `sizing`) to stderr. `sizing` is the time left after `git`, because the two overlap. `--profile PATH` writes a CPU profile.
 
 ## Architecture
 

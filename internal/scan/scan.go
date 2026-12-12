@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/isaacismaelx14/devsweep/internal/cleanup"
@@ -40,6 +42,14 @@ type Options struct {
 	Home   string
 	Policy cleanup.Policy
 	Now    time.Time
+	// Jobs bounds concurrent I/O work (git status, sizing). 0 means automatic.
+	Jobs int
+}
+
+// PhaseTiming is the wall time spent in one phase of a scan (diagnostics only).
+type PhaseTiming struct {
+	Name     string
+	Duration time.Duration
 }
 
 // Plan is the result of a scan.
@@ -51,6 +61,8 @@ type Plan struct {
 	Candidates    []cleanup.Candidate
 	Totals        cleanup.Totals
 	Errors        []ScanError
+	// Timings is diagnostic and not part of the JSON contract.
+	Timings []PhaseTiming
 }
 
 // HasPermissionErrors reports whether any path was denied by the OS.
@@ -72,7 +84,7 @@ type Service struct {
 }
 
 func newRunner(s Service, o Options) *runner {
-	return &runner{
+	r := &runner{
 		svc:     s,
 		opts:    o,
 		skip:    map[string]struct{}{},
@@ -86,6 +98,8 @@ func newRunner(s Service, o Options) *runner {
 			Errors:        []ScanError{},
 		},
 	}
+	r.pool = newPool(r.jobs())
+	return r
 }
 
 // Classify re-classifies a single path from scratch with the same rules and pipeline
@@ -179,20 +193,36 @@ func (r *runner) ownerOf(dir, root string) *owner {
 	return &owner{path: dir, kind: cleanup.OwnerPlain}
 }
 
+func (r *runner) phase(name string, fn func()) {
+	start := time.Now()
+	fn()
+	r.plan.Timings = append(r.plan.Timings, PhaseTiming{Name: name, Duration: time.Since(start)})
+}
+
 // Run performs a read-only scan.
 func (s Service) Run(o Options) Plan {
 	r := newRunner(s, o)
-	caches := r.existingCaches()
-	for _, root := range r.resolveRoots() {
-		r.walk(root, nil)
-	}
-	r.listProcesses()
-	r.readMainRepos()
-	r.classifyWorktrees()
-	r.classifyMissingRegistrations()
-	r.classifyNodeModules()
-	r.classifyCaches(caches)
-	r.measure()
+	var caches []cleanup.CacheSpec
+	r.phase("walk", func() {
+		caches = r.existingCaches()
+		for _, root := range r.resolveRoots() {
+			r.absorb(r.walkDir(root, nil))
+		}
+	})
+	// Collecting sizes does not depend on verdicts, so it overlaps lsof and git; only the
+	// attribution order does, and that is applied afterwards.
+	reqs, keys := r.sizeRequests(caches)
+	collected := make(chan SizeCollection, 1)
+	go func() { collected <- r.svc.NewSizer().Collect(reqs, r.jobs()) }()
+	r.phase("lsof", r.listProcesses)
+	r.phase("git", func() {
+		r.readMainRepos()
+		r.classifyWorktrees()
+		r.classifyMissingRegistrations()
+		r.classifyNodeModules()
+		r.classifyCaches(caches)
+	})
+	r.phase("sizing", func() { r.attribute(<-collected, keys) })
 
 	cands := make([]cleanup.Candidate, 0, len(r.pending))
 	for _, p := range r.pending {
@@ -256,9 +286,36 @@ type runner struct {
 
 	procs      []cleanup.Process
 	procsKnown bool
+
+	pool *pool
+}
+
+// pool bounds concurrency for the walk and git phases.
+type pool struct{ sem chan struct{} }
+
+func newPool(jobs int) *pool { return &pool{sem: make(chan struct{}, max(jobs-1, 0))} }
+
+// goOrInline runs fn on a goroutine tracked by wg when a slot is free, otherwise inline.
+// Running inline when saturated bounds concurrency without any risk of deadlock.
+func (p *pool) goOrInline(wg *sync.WaitGroup, fn func()) {
+	select {
+	case p.sem <- struct{}{}:
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-p.sem }()
+			fn()
+		}()
+	default:
+		fn()
+	}
 }
 
 func (r *runner) addErr(path string, err error) {
+	r.plan.Errors = append(r.plan.Errors, scanErr(path, err))
+}
+
+func scanErr(path string, err error) ScanError {
 	kind := ErrOther
 	switch {
 	case errors.Is(err, fs.ErrPermission):
@@ -270,7 +327,7 @@ func (r *runner) addErr(path string, err error) {
 	if errors.As(err, &pe) && pe.Path != "" {
 		path = pe.Path
 	}
-	r.plan.Errors = append(r.plan.Errors, ScanError{Path: path, Kind: kind, Message: err.Error()})
+	return ScanError{Path: path, Kind: kind, Message: err.Error()}
 }
 
 // resolveRoots resolves symlinks in the roots themselves and drops roots nested in others.
@@ -328,20 +385,47 @@ func (r *runner) skipDir(path, name string) bool {
 	return isCache
 }
 
-// walk descends dir without following symlinks. Repo roots switch the owner of any
+// found is what a subtree walk discovered, in sequential walk order.
+type found struct {
+	mains     []*mainRepo
+	worktrees []*worktree
+	nms       []*nodeModules
+	errs      []ScanError
+}
+
+func (f *found) merge(o *found) {
+	f.mains = append(f.mains, o.mains...)
+	f.worktrees = append(f.worktrees, o.worktrees...)
+	f.nms = append(f.nms, o.nms...)
+	f.errs = append(f.errs, o.errs...)
+}
+
+func (r *runner) absorb(f *found) {
+	r.mains = append(r.mains, f.mains...)
+	r.worktrees = append(r.worktrees, f.worktrees...)
+	r.nms = append(r.nms, f.nms...)
+	r.plan.Errors = append(r.plan.Errors, f.errs...)
+}
+
+// walkDir descends dir without following symlinks. Repo roots switch the owner of any
 // node_modules found below; a node_modules dir is recorded and never descended.
-func (r *runner) walk(dir string, own *owner) {
+// Subdirectories are walked concurrently, but results are merged in directory-entry
+// order, so the outcome is identical to a sequential walk.
+func (r *runner) walkDir(dir string, own *owner) *found {
+	res := &found{}
 	entries, err := r.svc.FS.ReadDir(dir)
 	if err != nil {
-		r.addErr(dir, err)
-		return
+		res.errs = append(res.errs, scanErr(dir, err))
+		return res
 	}
 	for _, e := range entries {
 		if e.Name() == ".git" {
-			own = r.enterRepo(dir, e, own)
+			own = r.detectRepo(dir, e, own, res)
 			break
 		}
 	}
+	var slots []*found
+	var wg sync.WaitGroup
 	for _, e := range entries {
 		if !e.IsDir() || e.Type()&fs.ModeSymlink != 0 {
 			continue
@@ -355,17 +439,26 @@ func (r *runner) walk(dir string, own *owner) {
 			if o == nil {
 				o = &owner{path: dir, kind: cleanup.OwnerPlain}
 			}
-			r.nms = append(r.nms, &nodeModules{path: path, owner: o})
+			slots = append(slots, &found{nms: []*nodeModules{{path: path, owner: o}}})
 			continue
 		}
-		r.walk(path, own)
+		slot, o := &found{}, own
+		slots = append(slots, slot)
+		r.pool.goOrInline(&wg, func() { *slot = *r.walkDir(path, o) })
 	}
+	wg.Wait()
+	for _, slot := range slots {
+		res.merge(slot)
+	}
+	return res
 }
 
-func (r *runner) enterRepo(dir string, gitEntry fs.DirEntry, own *owner) *owner {
+// detectRepo records the repo rooted at dir (if any) into res and returns the owner for
+// everything below dir. It has no other side effects, so walks can run concurrently.
+func (r *runner) detectRepo(dir string, gitEntry fs.DirEntry, own *owner, res *found) *owner {
 	if gitEntry.IsDir() {
 		m := &mainRepo{path: dir, gitDir: filepath.Join(dir, ".git")}
-		r.mains = append(r.mains, m)
+		res.mains = append(res.mains, m)
 		return &owner{path: dir, kind: cleanup.OwnerRepo, main: m}
 	}
 	if !gitEntry.Type().IsRegular() {
@@ -373,18 +466,26 @@ func (r *runner) enterRepo(dir string, gitEntry fs.DirEntry, own *owner) *owner 
 	}
 	link, err := r.svc.Git.ReadLink(dir)
 	if err != nil {
-		r.addErr(filepath.Join(dir, ".git"), err)
+		res.errs = append(res.errs, scanErr(filepath.Join(dir, ".git"), err))
 		return own
 	}
 	if link.GitDirExists && !link.Linked {
 		// A submodule: its own repository, not a linked worktree.
 		m := &mainRepo{path: dir, gitDir: link.GitDir}
-		r.mains = append(r.mains, m)
+		res.mains = append(res.mains, m)
 		return &owner{path: dir, kind: cleanup.OwnerRepo, main: m}
 	}
 	wt := &worktree{path: dir, link: link}
-	r.worktrees = append(r.worktrees, wt)
+	res.worktrees = append(res.worktrees, wt)
 	return &owner{path: dir, kind: cleanup.OwnerWorktree, wt: wt}
+}
+
+// enterRepo is detectRepo for single-path classification: it records into the runner.
+func (r *runner) enterRepo(dir string, gitEntry fs.DirEntry, own *owner) *owner {
+	res := &found{}
+	own = r.detectRepo(dir, gitEntry, own, res)
+	r.absorb(res)
+	return own
 }
 
 func (r *runner) listProcesses() {
@@ -401,18 +502,26 @@ func (r *runner) procFacts(path string) cleanup.ProcFacts {
 }
 
 func (r *runner) readMainRepos() {
-	for _, m := range r.mains {
-		md, err := r.svc.Git.ReadMetadata(m.gitDir)
-		if err != nil {
-			r.addErr(m.gitDir, err)
-			continue
-		}
-		m.md = md
-		regs, err := r.svc.Git.Registrations(m.gitDir)
-		if err != nil {
-			r.addErr(m.gitDir, err)
-		}
-		m.regs = regs
+	errs := make([][]ScanError, len(r.mains))
+	var wg sync.WaitGroup
+	for i, m := range r.mains {
+		r.pool.goOrInline(&wg, func() {
+			md, err := r.svc.Git.ReadMetadata(m.gitDir)
+			if err != nil {
+				errs[i] = append(errs[i], scanErr(m.gitDir, err))
+				return
+			}
+			m.md = md
+			regs, err := r.svc.Git.Registrations(m.gitDir)
+			if err != nil {
+				errs[i] = append(errs[i], scanErr(m.gitDir, err))
+			}
+			m.regs = regs
+		})
+	}
+	wg.Wait()
+	for _, e := range errs {
+		r.plan.Errors = append(r.plan.Errors, e...)
 	}
 }
 
@@ -437,40 +546,56 @@ func MainRepoDir(commonDir string) string {
 	return commonDir
 }
 
-// classifyWorktrees reads metadata (and therefore idle time) before running status:
-// status must never be what makes a worktree look recently touched.
+// classifyWorktrees gathers facts for every worktree concurrently, then records claims
+// and candidates sequentially in walk order.
 func (r *runner) classifyWorktrees() {
-	for _, wt := range r.worktrees {
-		f := cleanup.WorktreeFacts{Path: wt.path, GitDir: wt.link.GitDir, Procs: r.procFacts(wt.path)}
-		if wt.link.GitDirExists {
-			r.claimed[r.canon(wt.link.GitDir)] = struct{}{}
-			md, err := r.svc.Git.ReadMetadata(wt.link.GitDir)
-			if err != nil {
-				f.Status.Err = "read metadata: " + err.Error()
-			} else {
-				applyMetadata(&f, md)
-				f.MainRepo = r.mainOf(md.CommonDir)
-				if r.canon(md.BackLink) != r.canon(wt.link.GitFile) {
-					f.Link = cleanup.LinkBackLinkMismatch
-					f.RegisteredPath = md.BackLink
-				} else {
-					wt.status, f.Status = r.status(wt.path, wt.link.GitDir)
-				}
-			}
+	claims := make([][]string, len(r.worktrees))
+	var wg sync.WaitGroup
+	for i, wt := range r.worktrees {
+		r.pool.goOrInline(&wg, func() { claims[i] = r.worktreeFacts(wt) })
+	}
+	wg.Wait()
+	for i, wt := range r.worktrees {
+		for _, c := range claims[i] {
+			r.claimed[c] = struct{}{}
+		}
+		r.add(cleanup.KindWorktree, wt.path, cleanup.ClassifyWorktree(wt.facts, r.opts.Policy, r.opts.Now), true)
+	}
+}
+
+// worktreeFacts reads metadata (and therefore idle time) before running status: status
+// must never be what makes a worktree look recently touched. It only writes to wt and
+// returns the canonical metadata dirs it claims.
+func (r *runner) worktreeFacts(wt *worktree) (claims []string) {
+	f := cleanup.WorktreeFacts{Path: wt.path, GitDir: wt.link.GitDir, Procs: r.procFacts(wt.path)}
+	if wt.link.GitDirExists {
+		claims = append(claims, r.canon(wt.link.GitDir))
+		md, err := r.svc.Git.ReadMetadata(wt.link.GitDir)
+		if err != nil {
+			f.Status.Err = "read metadata: " + err.Error()
 		} else {
-			f.Link = cleanup.LinkGitDirMissing
-			if reg, m, ok := r.findRegistration(wt.link.GitFile); ok {
-				r.claimed[r.canon(reg.MetaDir)] = struct{}{}
-				f.MainRepo, f.RecoveredGitDir = m.path, reg.MetaDir
-				if md, err := r.svc.Git.ReadMetadata(reg.MetaDir); err == nil {
-					applyMetadata(&f, md)
-					wt.status, f.Status = r.status(wt.path, reg.MetaDir)
-				}
+			applyMetadata(&f, md)
+			f.MainRepo = r.mainOf(md.CommonDir)
+			if r.canon(md.BackLink) != r.canon(wt.link.GitFile) {
+				f.Link = cleanup.LinkBackLinkMismatch
+				f.RegisteredPath = md.BackLink
+			} else {
+				wt.status, f.Status = r.status(wt.path, wt.link.GitDir)
 			}
 		}
-		wt.facts = f
-		r.add(cleanup.KindWorktree, wt.path, cleanup.ClassifyWorktree(f, r.opts.Policy, r.opts.Now), true)
+	} else {
+		f.Link = cleanup.LinkGitDirMissing
+		if reg, m, ok := r.findRegistration(wt.link.GitFile); ok {
+			claims = append(claims, r.canon(reg.MetaDir))
+			f.MainRepo, f.RecoveredGitDir = m.path, reg.MetaDir
+			if md, err := r.svc.Git.ReadMetadata(reg.MetaDir); err == nil {
+				applyMetadata(&f, md)
+				wt.status, f.Status = r.status(wt.path, reg.MetaDir)
+			}
+		}
 	}
+	wt.facts = f
+	return claims
 }
 
 func applyMetadata(f *cleanup.WorktreeFacts, md Metadata) {
@@ -528,7 +653,25 @@ func (r *runner) classifyMissingRegistrations() {
 }
 
 func (r *runner) classifyNodeModules() {
-	repoStatus := map[*mainRepo]GitStatus{}
+	// Read-only status of owning repos, only to learn when uncommitted files were last
+	// edited. Each repo once, concurrently.
+	var repos []*mainRepo
+	idx := map[*mainRepo]int{}
+	for _, nm := range r.nms {
+		if m := nm.owner.main; nm.owner.kind == cleanup.OwnerRepo {
+			if _, ok := idx[m]; !ok {
+				idx[m] = len(repos)
+				repos = append(repos, m)
+			}
+		}
+	}
+	statuses := make([]GitStatus, len(repos))
+	var wg sync.WaitGroup
+	for i, m := range repos {
+		r.pool.goOrInline(&wg, func() { statuses[i], _ = r.svc.Git.Status(m.path, m.gitDir) })
+	}
+	wg.Wait()
+
 	for _, nm := range r.nms {
 		o := nm.owner
 		f := cleanup.NodeModulesFacts{Path: nm.path, Owner: o.path, OwnerKind: o.kind, Procs: r.procFacts(o.path)}
@@ -543,13 +686,7 @@ func (r *runner) classifyNodeModules() {
 			f.NewestChange = o.wt.status.NewestChange
 		case cleanup.OwnerRepo:
 			f.Activity = o.main.md.Activity
-			st, ok := repoStatus[o.main]
-			if !ok {
-				// Read-only status, only to learn when uncommitted files were last edited.
-				st, _ = r.svc.Git.Status(o.main.path, o.main.gitDir)
-				repoStatus[o.main] = st
-			}
-			f.NewestChange = st.NewestChange
+			f.NewestChange = statuses[idx[o.main]].NewestChange
 		}
 		r.add(cleanup.KindNodeModules, nm.path, cleanup.ClassifyNodeModules(f, r.opts.Policy, r.opts.Now), true)
 	}
@@ -557,8 +694,26 @@ func (r *runner) classifyNodeModules() {
 
 func (r *runner) classifyCaches(caches []cleanup.CacheSpec) {
 	for _, c := range caches {
-		r.add(cleanup.KindCache, c.Path, cleanup.ClassifyCache(c), true)
+		r.add(cleanup.KindCache, c.Path, cleanup.ClassifyCache(c, r.storeVersions(c)), !c.SizeUnknown)
 	}
+}
+
+// storeVersions lists versioned store dirs inside a cache whose size is unknown.
+func (r *runner) storeVersions(c cleanup.CacheSpec) []string {
+	if !c.SizeUnknown {
+		return nil
+	}
+	entries, err := r.svc.FS.ReadDir(c.Path)
+	if err != nil {
+		return nil
+	}
+	var vs []string
+	for _, e := range entries {
+		if e.IsDir() && cleanup.IsStoreVersionDir(e.Name()) {
+			vs = append(vs, e.Name())
+		}
+	}
+	return vs
 }
 
 func (r *runner) add(kind cleanup.Kind, path string, d cleanup.Decision, measure bool) {
@@ -571,39 +726,93 @@ func (r *runner) add(kind cleanup.Kind, path string, d cleanup.Decision, measure
 	})
 }
 
-// measure sizes candidates with one shared Sizer. Non-safe candidates go first so that
-// inodes shared with them (hardlinks) are never counted as reclaimable; nested
-// candidates are excluded from their parent so no byte is counted twice.
-func (r *runner) measure() {
-	order := make([]*pending, 0, len(r.pending))
+// sizeRequests lists every tree to measure, known right after the walk: discovered
+// worktrees, node_modules and measurable caches. Nested candidates are excluded from
+// their parent so no byte is counted twice.
+func (r *runner) sizeRequests(caches []cleanup.CacheSpec) ([]SizeRequest, []string) {
+	var keys []string
+	for _, wt := range r.worktrees {
+		keys = append(keys, sizeKey(cleanup.KindWorktree, wt.path))
+	}
+	for _, nm := range r.nms {
+		keys = append(keys, sizeKey(cleanup.KindNodeModules, nm.path))
+	}
+	for _, c := range caches {
+		if !c.SizeUnknown {
+			keys = append(keys, sizeKey(cleanup.KindCache, c.Path))
+		}
+	}
+	reqs := make([]SizeRequest, len(keys))
+	for i, k := range keys {
+		reqs[i].Path = keyPath(k)
+		for j, other := range keys {
+			if op := keyPath(other); j != i && op != reqs[i].Path && within(op, reqs[i].Path) {
+				reqs[i].Exclude = append(reqs[i].Exclude, op)
+			}
+		}
+	}
+	return reqs, keys
+}
+
+func sizeKey(kind cleanup.Kind, path string) string { return string(kind) + "\x00" + path }
+
+func keyPath(key string) string {
+	_, path, _ := strings.Cut(key, "\x00")
+	return path
+}
+
+// attribute applies sizes. Non-safe candidates come first in the priority so that
+// inodes shared with them (hardlinks) are never counted as reclaimable.
+func (r *runner) attribute(coll SizeCollection, keys []string) {
+	byKey := make(map[string]*pending, len(r.pending))
 	for _, p := range r.pending {
 		if p.measure {
-			order = append(order, p)
+			byKey[sizeKey(p.cand.Kind, p.cand.Path)] = p
+		}
+	}
+	type entry struct {
+		idx int
+		p   *pending
+	}
+	var order []entry
+	for i, k := range keys {
+		if p, ok := byKey[k]; ok {
+			order = append(order, entry{i, p})
 		}
 	}
 	sort.SliceStable(order, func(i, j int) bool {
-		si, sj := order[i].cand.Verdict == cleanup.Safe, order[j].cand.Verdict == cleanup.Safe
+		si, sj := order[i].p.cand.Verdict == cleanup.Safe, order[j].p.cand.Verdict == cleanup.Safe
 		if si != sj {
 			return !si
 		}
-		return order[i].cand.Path < order[j].cand.Path
+		return order[i].p.cand.Path < order[j].p.cand.Path
 	})
-	sizer := r.svc.NewSizer()
-	for _, p := range order {
-		var exclude []string
-		for _, other := range order {
-			if other != p && within(other.cand.Path, p.cand.Path) && other.cand.Path != p.cand.Path {
-				exclude = append(exclude, other.cand.Path)
-			}
+	priority := make([]int, len(order))
+	for i, e := range order {
+		priority[i] = e.idx
+	}
+	results := coll.Attribute(priority)
+	for _, e := range order {
+		res := results[e.idx]
+		for _, err := range res.Errs {
+			r.addErr(e.p.cand.Path, err)
 		}
-		u, errs := sizer.Measure(p.cand.Path, exclude)
-		for _, err := range errs {
-			r.addErr(p.cand.Path, err)
-		}
-		p.cand.Bytes = u.Bytes
-		p.cand.Evidence = append(p.cand.Evidence, cleanup.SizeEvidence(u)...)
+		e.p.cand.Bytes = res.Usage.Bytes
+		e.p.cand.Evidence = append(e.p.cand.Evidence, cleanup.SizeEvidence(res.Usage)...)
 	}
 }
+
+// jobs is the concurrency bound for I/O-heavy phases.
+func (r *runner) jobs() int {
+	if r.opts.Jobs > 0 {
+		return r.opts.Jobs
+	}
+	return DefaultJobs()
+}
+
+// DefaultJobs is used when Options.Jobs is 0. The work is syscall-bound, so it
+// oversubscribes the CPUs.
+func DefaultJobs() int { return runtime.GOMAXPROCS(0) * 2 }
 
 // within reports whether path is dir or inside it.
 func within(path, dir string) bool {

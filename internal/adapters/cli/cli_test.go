@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -209,5 +210,54 @@ func TestHumanBytes(t *testing.T) {
 		if got := HumanBytes(in); got != want {
 			t.Errorf("HumanBytes(%d) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestScanJobsFlag(t *testing.T) {
+	s := &fakeScanner{plan: samplePlan()}
+	if code, _, _ := runCLI(t, s, "scan", "--jobs", "4"); code != ExitOK || s.got.Jobs != 4 {
+		t.Fatalf("exit %d jobs %d", code, s.got.Jobs)
+	}
+	s = &fakeScanner{plan: samplePlan()}
+	if runCLI(t, s, "scan"); s.got.Jobs != 0 {
+		t.Fatalf("default jobs = %d, want 0 (auto)", s.got.Jobs)
+	}
+	for _, bad := range []string{"0", "-2", "many"} {
+		if code, _, _ := runCLI(t, &fakeScanner{plan: samplePlan()}, "scan", "--jobs", bad); code != ExitUsage {
+			t.Errorf("--jobs %s: exit %d", bad, code)
+		}
+	}
+}
+
+func TestScanTimingsGoToStderr(t *testing.T) {
+	plan := samplePlan()
+	plan.Timings = []scan.PhaseTiming{{Name: "walk", Duration: 1500 * time.Millisecond}, {Name: "sizing", Duration: 20 * time.Millisecond}}
+	code, stdout, stderr := runCLI(t, &fakeScanner{plan: plan}, "scan", "--json", "--timings")
+	if code != ExitOK {
+		t.Fatalf("exit %d", code)
+	}
+	if !strings.Contains(stderr, "walk") || !strings.Contains(stderr, "1.5s") || !strings.Contains(stderr, "sizing") {
+		t.Errorf("stderr = %q", stderr)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("stdout must stay a single JSON document: %v", err)
+	}
+	if _, _, stderr := runCLI(t, &fakeScanner{plan: plan}, "scan", "--json"); stderr != "" {
+		t.Errorf("timings printed without --timings: %q", stderr)
+	}
+}
+
+func TestScanProfileWritesCPUProfile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cpu.pprof")
+	if code, _, stderr := runCLI(t, &fakeScanner{plan: samplePlan()}, "scan", "--profile", path); code != ExitOK {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	fi, err := os.Stat(path)
+	if err != nil || fi.Size() == 0 {
+		t.Fatalf("profile not written: %v", err)
+	}
+	if code, _, _ := runCLI(t, &fakeScanner{plan: samplePlan()}, "scan", "--profile", "/nonexistent/dir/cpu.pprof"); code != ExitUsage {
+		t.Errorf("unwritable profile path: exit %d", code)
 	}
 }

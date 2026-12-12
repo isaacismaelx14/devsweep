@@ -2,9 +2,11 @@ package fsys
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"syscall"
 	"testing"
 
@@ -26,6 +28,16 @@ func write(t *testing.T, path string, size int) {
 	}
 }
 
+func link(t *testing.T, from, to string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(from, to); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func allocated(t *testing.T, paths ...string) int64 {
 	t.Helper()
 	var total int64
@@ -39,43 +51,85 @@ func allocated(t *testing.T, paths ...string) int64 {
 	return total
 }
 
+func measure(t *testing.T, jobs int, reqs ...scan.SizeRequest) []scan.SizeResult {
+	t.Helper()
+	res := NewSizer().MeasureAll(reqs, jobs)
+	if len(res) != len(reqs) {
+		t.Fatalf("got %d results for %d requests", len(res), len(reqs))
+	}
+	return res
+}
+
+func req(path string, exclude ...string) scan.SizeRequest {
+	return scan.SizeRequest{Path: path, Exclude: exclude}
+}
+
 func TestMeasureSumsAllocatedBlocks(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "a.bin"), 10_000)
 	write(t, filepath.Join(root, "sub", "b.bin"), 50_000)
 
-	got, errs := NewSizer().Measure(root, nil)
-	if len(errs) > 0 {
-		t.Fatal(errs)
-	}
-	want := allocated(t, root, filepath.Join(root, "a.bin"), filepath.Join(root, "sub"), filepath.Join(root, "sub", "b.bin"))
-	if got.Bytes != want {
-		t.Fatalf("bytes = %d, want %d", got.Bytes, want)
+	for _, jobs := range []int{1, 8} {
+		got := measure(t, jobs, req(root))[0]
+		if len(got.Errs) > 0 {
+			t.Fatal(got.Errs)
+		}
+		want := allocated(t, root, filepath.Join(root, "a.bin"), filepath.Join(root, "sub"), filepath.Join(root, "sub", "b.bin"))
+		if got.Usage.Bytes != want {
+			t.Fatalf("jobs %d: bytes = %d, want %d", jobs, got.Usage.Bytes, want)
+		}
 	}
 }
 
-func TestHardlinksCountedOnceAcrossCandidates(t *testing.T) {
+func TestSharedInodeGoesToEarlierRequest(t *testing.T) {
 	root := t.TempDir()
 	a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
 	write(t, filepath.Join(a, "big"), 200_000)
-	if err := os.MkdirAll(b, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Link(filepath.Join(a, "big"), filepath.Join(b, "big")); err != nil {
-		t.Fatal(err)
-	}
-	s := NewSizer()
-	ua, _ := s.Measure(a, nil)
-	ub, _ := s.Measure(b, nil)
+	link(t, filepath.Join(a, "big"), filepath.Join(b, "big"))
 
-	if ua.Bytes < 200_000 {
-		t.Fatalf("first candidate should own the shared file, got %d", ua.Bytes)
+	for _, jobs := range []int{1, 8} {
+		res := measure(t, jobs, req(b), req(a))
+		if res[0].Usage.Bytes < 200_000 || res[1].Usage.Bytes != allocated(t, a) {
+			t.Fatalf("jobs %d: first request must own the shared file: %+v", jobs, res)
+		}
+		if res[0].Usage.HardlinkedFiles != 1 || res[1].Usage.HardlinkedFiles != 1 {
+			t.Fatalf("jobs %d: hardlinked counts = %+v", jobs, res)
+		}
 	}
-	if ub.Bytes != allocated(t, b) {
-		t.Fatalf("second candidate should count only its dir inode, got %d", ub.Bytes)
+}
+
+func TestHardlinksWithinOneRequestCountOnce(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "x"), 100_000)
+	link(t, filepath.Join(root, "x"), filepath.Join(root, "d", "y"))
+	got := measure(t, 4, req(root))[0]
+	if want := allocated(t, root, filepath.Join(root, "x"), filepath.Join(root, "d")); got.Usage.Bytes != want {
+		t.Fatalf("bytes = %d, want %d", got.Usage.Bytes, want)
 	}
-	if ua.HardlinkedFiles != 1 || ub.HardlinkedFiles != 1 {
-		t.Fatalf("hardlinked files = %d/%d, want 1/1", ua.HardlinkedFiles, ub.HardlinkedFiles)
+}
+
+// Many dirs and cross-request hardlinks: results must not depend on the worker count.
+func TestResultsIndependentOfJobs(t *testing.T) {
+	root := t.TempDir()
+	var reqs []scan.SizeRequest
+	for i := range 6 {
+		dir := filepath.Join(root, fmt.Sprintf("c%d", i))
+		for j := range 30 {
+			write(t, filepath.Join(dir, fmt.Sprintf("d%d", j%7), fmt.Sprintf("f%d", j)), 1000*(j+1))
+		}
+		if i > 0 {
+			link(t, filepath.Join(root, "c0", "d0", "f0"), filepath.Join(dir, "shared"))
+			link(t, filepath.Join(root, fmt.Sprintf("c%d", i-1), "d1", "f1"), filepath.Join(dir, "chain"))
+		}
+		reqs = append(reqs, req(dir))
+	}
+	want := measure(t, 1, reqs...)
+	for _, jobs := range []int{2, 8, 32} {
+		for range 5 {
+			if got := measure(t, jobs, reqs...); !reflect.DeepEqual(got, want) {
+				t.Fatalf("jobs %d differs:\n got %+v\nwant %+v", jobs, got, want)
+			}
+		}
 	}
 }
 
@@ -84,9 +138,9 @@ func TestMeasureSkipsExcludedPaths(t *testing.T) {
 	write(t, filepath.Join(root, "keep.bin"), 4096)
 	write(t, filepath.Join(root, "node_modules", "x.bin"), 500_000)
 
-	got, _ := NewSizer().Measure(root, []string{filepath.Join(root, "node_modules")})
-	if got.Bytes != allocated(t, root, filepath.Join(root, "keep.bin")) {
-		t.Fatalf("excluded subtree was counted: %d", got.Bytes)
+	got := measure(t, 4, req(root, filepath.Join(root, "node_modules")))[0]
+	if got.Usage.Bytes != allocated(t, root, filepath.Join(root, "keep.bin")) {
+		t.Fatalf("excluded subtree was counted: %d", got.Usage.Bytes)
 	}
 }
 
@@ -94,13 +148,16 @@ func TestMeasureDoesNotFollowSymlinks(t *testing.T) {
 	outside := t.TempDir()
 	write(t, filepath.Join(outside, "huge.bin"), 1_000_000)
 	root := t.TempDir()
-	link := filepath.Join(root, "link")
-	if err := os.Symlink(outside, link); err != nil {
+	l := filepath.Join(root, "link")
+	if err := os.Symlink(outside, l); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := NewSizer().Measure(root, nil)
-	if got.Bytes != allocated(t, root, link) {
-		t.Fatalf("symlink target was counted: %d", got.Bytes)
+	got := measure(t, 4, req(root), req(l))
+	if got[0].Usage.Bytes != allocated(t, root, l) {
+		t.Fatalf("symlink target was counted: %d", got[0].Usage.Bytes)
+	}
+	if got[1].Usage.Bytes != 0 {
+		t.Fatalf("a symlink request counts only the link, already owned by the first request: %d", got[1].Usage.Bytes)
 	}
 }
 
@@ -110,19 +167,31 @@ func TestMeasureReportsPermissionErrorsAndContinues(t *testing.T) {
 	}
 	root := t.TempDir()
 	write(t, filepath.Join(root, "ok.bin"), 4096)
-	locked := filepath.Join(root, "locked")
-	write(t, filepath.Join(locked, "secret.bin"), 4096)
-	if err := os.Chmod(locked, 0o000); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"locked1", "locked2"} {
+		locked := filepath.Join(root, name)
+		write(t, filepath.Join(locked, "secret.bin"), 4096)
+		if err := os.Chmod(locked, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 	}
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 
-	got, errs := NewSizer().Measure(root, nil)
-	if len(errs) != 1 || !errors.Is(errs[0], fs.ErrPermission) {
-		t.Fatalf("errs = %v, want one permission error", errs)
+	got := measure(t, 8, req(root))[0]
+	if len(got.Errs) != 2 || !errors.Is(got.Errs[0], fs.ErrPermission) {
+		t.Fatalf("errs = %v, want two permission errors", got.Errs)
 	}
-	if got.Bytes < allocated(t, filepath.Join(root, "ok.bin")) {
-		t.Fatalf("readable files should still be counted, got %d", got.Bytes)
+	if got.Errs[0].Error() > got.Errs[1].Error() {
+		t.Fatalf("errors must be sorted for deterministic output: %v", got.Errs)
+	}
+	if got.Usage.Bytes < allocated(t, filepath.Join(root, "ok.bin")) {
+		t.Fatalf("readable files should still be counted, got %d", got.Usage.Bytes)
+	}
+}
+
+func TestMissingRequestPathIsAnError(t *testing.T) {
+	got := measure(t, 2, req(filepath.Join(t.TempDir(), "gone")))[0]
+	if len(got.Errs) != 1 || !errors.Is(got.Errs[0], fs.ErrNotExist) || got.Usage.Bytes != 0 {
+		t.Fatalf("result = %+v", got)
 	}
 }
 
@@ -137,5 +206,22 @@ func TestOSReadDirDoesNotFollowSymlinks(t *testing.T) {
 	}
 	if entries[0].Type()&fs.ModeSymlink == 0 {
 		t.Fatal("symlink entry must be reported as a symlink, not a dir")
+	}
+}
+
+func TestAttributePriorityIsIndependentOfRequestOrder(t *testing.T) {
+	root := t.TempDir()
+	a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
+	write(t, filepath.Join(a, "big"), 200_000)
+	link(t, filepath.Join(a, "big"), filepath.Join(b, "big"))
+
+	coll := NewSizer().Collect([]scan.SizeRequest{req(a), req(b)}, 4)
+	res := coll.Attribute([]int{1, 0})
+	if res[1].Usage.Bytes < 200_000 || res[0].Usage.Bytes != allocated(t, a) {
+		t.Fatalf("priority [b, a] must give b the shared inode: %+v", res)
+	}
+	again := coll.Attribute([]int{0, 1})
+	if again[0].Usage.Bytes < 200_000 || again[1].Usage.Bytes != allocated(t, b) {
+		t.Fatalf("attribution must be repeatable with another priority: %+v", again)
 	}
 }

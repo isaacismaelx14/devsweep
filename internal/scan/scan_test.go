@@ -2,9 +2,12 @@ package scan_test
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -289,16 +292,23 @@ func TestActivityIsReadBeforeStatus(t *testing.T) {
 
 type recordingGit struct {
 	scan.Git
+	mu    sync.Mutex
 	calls []string
 }
 
+func (r *recordingGit) record(call string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, call)
+}
+
 func (r *recordingGit) ReadMetadata(gitDir string) (scan.Metadata, error) {
-	r.calls = append(r.calls, "metadata:"+gitDir)
+	r.record("metadata:" + gitDir)
 	return r.Git.ReadMetadata(gitDir)
 }
 
 func (r *recordingGit) Status(workTree, gitDir string) (scan.GitStatus, error) {
-	r.calls = append(r.calls, "status:"+workTree)
+	r.record("status:" + workTree)
 	return r.Git.Status(workTree, gitDir)
 }
 
@@ -502,5 +512,113 @@ func TestClassifyRejectsPathsScanWouldNotReport(t *testing.T) {
 				t.Fatalf("expected error, got %+v", c)
 			}
 		})
+	}
+}
+
+func TestPlanRecordsPhaseTimings(t *testing.T) {
+	root, _, _ := layout(t)
+	p := run(t, service(fakeProcs{}), later(10), root)
+	var names []string
+	for _, ph := range p.Timings {
+		names = append(names, ph.Name)
+	}
+	want := "walk,lsof,git,sizing"
+	if strings.Join(names, ",") != want {
+		t.Fatalf("phases = %v, want %s", names, want)
+	}
+}
+
+// richLayout builds worktrees (clean, dirty, busy), node_modules in repos, worktrees and
+// plain projects, caches, and hardlinks shared between keep and safe candidates.
+func richLayout(t *testing.T) (root, home string, procs fakeProcs) {
+	t.Helper()
+	root, home = testgit.TempDir(t), testgit.TempDir(t)
+	main := filepath.Join(root, "app")
+	testgit.InitRepo(t, main)
+	testgit.WriteFile(t, filepath.Join(main, ".gitignore"), "node_modules/\n.claude/\n")
+	testgit.Run(t, main, "add", ".gitignore")
+	testgit.Run(t, main, "commit", "-q", "-m", "ignore")
+	var nms []string
+	for i := range 6 {
+		wt := filepath.Join(root, fmt.Sprintf("wt%d", i))
+		testgit.AddWorktree(t, main, wt, fmt.Sprintf("b%d", i))
+		nm := filepath.Join(wt, "node_modules")
+		for j := range 20 {
+			testgit.WriteFile(t, filepath.Join(nm, fmt.Sprintf("p%d", j%5), fmt.Sprintf("f%d.js", j)), strings.Repeat("y", 100*(j+1)))
+		}
+		nms = append(nms, nm)
+	}
+	testgit.WriteFile(t, filepath.Join(root, "wt1", "README"), "dirty\n")
+	shared := filepath.Join(nms[0], "shared.bin")
+	testgit.WriteFile(t, shared, strings.Repeat("s", 300_000))
+	for _, nm := range nms[1:] {
+		if err := os.Link(shared, filepath.Join(nm, "shared.bin")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testgit.WriteFile(t, filepath.Join(main, "web", "node_modules", "x.js"), "x")
+	testgit.WriteFile(t, filepath.Join(root, "plain", "node_modules", "x.js"), "x")
+	testgit.WriteFile(t, filepath.Join(home, ".npm", "_cacache", "i"), "i")
+	testgit.WriteFile(t, filepath.Join(home, ".cache", "uv", "w"), "w")
+	// wt5 is in use, so its node_modules (and the shared inode) must be attributed to keep.
+	procs = fakeProcs{procs: []cleanup.Process{{PID: 5, Command: "vite", Cwd: filepath.Join(root, "wt5")}}}
+	return root, home, procs
+}
+
+func TestParallelScanIsIdenticalToSequential(t *testing.T) {
+	root, home, procs := richLayout(t)
+	now := later(10)
+	scanWith := func(jobs int) scan.Plan {
+		p := service(procs).Run(scan.Options{Roots: []string{root}, Home: home, Policy: cleanup.DefaultPolicy(), Now: now, Jobs: jobs})
+		p.Timings = nil
+		return p
+	}
+	want := scanWith(1)
+	if len(want.Candidates) < 14 {
+		t.Fatalf("fixture too small:%s", describe(want))
+	}
+	for _, jobs := range []int{8, 32} {
+		for range 3 {
+			if got := scanWith(jobs); !reflect.DeepEqual(got, want) {
+				t.Fatalf("jobs %d differs from jobs 1:\n got:%s\nwant:%s", jobs, describe(got), describe(want))
+			}
+		}
+	}
+}
+
+func TestSharedInodeStaysWithKeepUnderConcurrency(t *testing.T) {
+	root, home, procs := richLayout(t)
+	for _, jobs := range []int{1, 8, 32} {
+		p := service(procs).Run(scan.Options{Roots: []string{root}, Home: home, Policy: cleanup.DefaultPolicy(), Now: later(10), Jobs: jobs})
+		busy := find(t, p, cleanup.KindNodeModules, filepath.Join(root, "wt5", "node_modules"))
+		if busy.Verdict != cleanup.Keep || busy.Bytes < 300_000 {
+			t.Fatalf("jobs %d: kept node_modules must own the shared inode: %s %d", jobs, busy.Verdict, busy.Bytes)
+		}
+		for i := range 5 {
+			c := find(t, p, cleanup.KindNodeModules, filepath.Join(root, fmt.Sprintf("wt%d", i), "node_modules"))
+			if c.Verdict == cleanup.Safe && c.Bytes >= 300_000 {
+				t.Fatalf("jobs %d: safe %s counted the shared inode (%d bytes)", jobs, c.Path, c.Bytes)
+			}
+		}
+	}
+}
+
+func TestPnpmStoreIsReportedWithoutAnEstimate(t *testing.T) {
+	home := testgit.TempDir(t)
+	store := filepath.Join(home, "Library", "pnpm", "store")
+	testgit.WriteFile(t, filepath.Join(store, "v3", "files", "00", "big"), strings.Repeat("p", 500_000))
+	testgit.WriteFile(t, filepath.Join(store, "v10", "index", "x"), "x")
+	testgit.WriteFile(t, filepath.Join(store, "v10", "notes.txt"), "not a version")
+	testgit.WriteFile(t, filepath.Join(home, ".npm", "_cacache", "i"), strings.Repeat("n", 50_000))
+
+	p := service(fakeProcs{}).Run(scan.Options{Roots: []string{testgit.TempDir(t)}, Home: home, Policy: cleanup.DefaultPolicy(), Now: later(1)})
+	c := find(t, p, cleanup.KindCache, store)
+	if c.Verdict != cleanup.Safe || c.Bytes != 0 {
+		t.Fatalf("pnpm store = %s %d bytes, want safe with 0 (unknown)", c.Verdict, c.Bytes)
+	}
+	evidence(t, c, "store versions present: v3, v10")
+	npm := find(t, p, cleanup.KindCache, filepath.Join(home, ".npm", "_cacache"))
+	if npm.Bytes < 50_000 || p.Totals.ByKind[cleanup.KindCache] != npm.Bytes {
+		t.Fatalf("npm bytes %d, cache total %d: only measurable caches count", npm.Bytes, p.Totals.ByKind[cleanup.KindCache])
 	}
 }

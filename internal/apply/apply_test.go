@@ -305,3 +305,61 @@ func TestDuplicateIDsAreHandledOnce(t *testing.T) {
 	rec := f.run(false, f.id(0), f.id(0))
 	rec.only(t)
 }
+
+type fakeProcs struct {
+	procs []cleanup.Process
+	err   error
+	calls int
+}
+
+func (f *fakeProcs) List() ([]cleanup.Process, error) {
+	f.calls++
+	return f.procs, f.err
+}
+
+func TestUVCacheSkippedImmediatelyWhileUVRuns(t *testing.T) {
+	for _, cmd := range []string{"uv", "uvx"} {
+		for _, execute := range []bool{false, true} {
+			f := newFixture(t)
+			f.svc.Procs = &fakeProcs{procs: []cleanup.Process{{PID: 77, Command: cmd}}}
+			o := f.run(execute, f.id(4)).only(t)
+			if o.Status != Skipped || !strings.Contains(o.Reason, "locked by a running uv process") || !strings.Contains(o.Reason, "77") {
+				t.Fatalf("%s execute=%v: outcome = %+v", cmd, execute, o)
+			}
+			if len(f.exec.calls) != 0 {
+				t.Fatalf("uv must not be invoked: %v", f.exec.calls)
+			}
+		}
+	}
+}
+
+func TestUVCachePrunedWhenNoUVRuns(t *testing.T) {
+	f := newFixture(t)
+	procs := &fakeProcs{procs: []cleanup.Process{{PID: 1, Command: "uvicorn"}}}
+	f.svc.Procs = procs
+	if o := f.run(true, f.id(4)).only(t); o.Status != Removed {
+		t.Fatalf("outcome = %+v", o)
+	}
+	if procs.calls != 1 || len(f.exec.calls) != 1 {
+		t.Fatalf("procs calls %d, exec %v", procs.calls, f.exec.calls)
+	}
+}
+
+func TestUVLockFallbackWhenProcessesUnknown(t *testing.T) {
+	f := newFixture(t)
+	f.svc.Procs = &fakeProcs{err: errors.New("lsof missing")}
+	f.exec.err = fmt.Errorf("uv cache prune: %w", ErrLocked)
+	o := f.run(true, f.id(4)).only(t)
+	if o.Status != Skipped || o.Reason != ErrLocked.Error() || len(f.exec.calls) != 1 {
+		t.Fatalf("outcome = %+v, exec %v", o, f.exec.calls)
+	}
+}
+
+func TestProcessCheckOnlyForUV(t *testing.T) {
+	f := newFixture(t)
+	procs := &fakeProcs{procs: []cleanup.Process{{PID: 77, Command: "uv"}}}
+	f.svc.Procs = procs
+	if o := f.run(true, f.id(0)).only(t); o.Status != Removed || procs.calls != 0 {
+		t.Fatalf("node_modules removal must not depend on uv: %+v (procs calls %d)", o, procs.calls)
+	}
+}

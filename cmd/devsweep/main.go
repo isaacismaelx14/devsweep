@@ -27,10 +27,11 @@ func main() {
 		os.Exit(cli.ExitUsage)
 	}
 	git := gitrepo.New()
+	lister := procs.New()
 	scanner := scan.Service{
 		FS:       fsys.OS{},
 		Git:      git,
-		Procs:    procs.New(),
+		Procs:    lister,
 		NewSizer: func() scan.Sizer { return fsys.NewSizer() },
 	}
 	applier := apply.Service{
@@ -38,6 +39,7 @@ func main() {
 		FS:         fsys.OS{},
 		Git:        git,
 		Executor:   reclaim.New(),
+		Procs:      lister,
 	}
 	os.Exit(cli.Run(os.Args[1:], cli.Env{
 		Home:    home,

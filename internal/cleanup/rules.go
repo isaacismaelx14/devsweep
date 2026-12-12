@@ -2,6 +2,8 @@ package cleanup
 
 import (
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -167,6 +169,9 @@ func ClassifyNodeModules(f NodeModulesFacts, p Policy, now time.Time) Decision {
 type CacheSpec struct {
 	Tool string
 	Path string
+	// SizeUnknown marks caches whose reclaimable space cannot be estimated from disk
+	// usage; they are reported with zero bytes and not walked.
+	SizeUnknown bool
 }
 
 // KnownCaches lists the tool caches reported by v0.1, rooted at home.
@@ -178,7 +183,7 @@ func KnownCaches(home string) []CacheSpec {
 		{Tool: "xcode", Path: home + "/Library/Developer/Xcode/DerivedData"},
 		{Tool: "homebrew", Path: home + "/Library/Caches/Homebrew"},
 		{Tool: "uv", Path: home + "/.cache/uv"},
-		{Tool: "pnpm", Path: home + "/Library/pnpm/store"},
+		{Tool: "pnpm", Path: home + "/Library/pnpm/store", SizeUnknown: true},
 	}
 }
 
@@ -192,16 +197,44 @@ var cacheHints = map[string][]string{
 		"preferred cleanup: uv cache clean (waits for the lock) or uv cache prune",
 	},
 	"pnpm": {
-		"node_modules installed by pnpm hardlink into this store; space shared with them is only freed when every link is gone",
+		"bytes not estimated: projects import packages from this store as APFS clones (nlink=1) or hardlinks, so disk usage says nothing about what a prune frees",
+		"pnpm store prune removes only packages that no project references; actual reclaim is unknown and usually far smaller than the store",
 		"preferred cleanup: pnpm store prune",
 	},
 }
 
-// ClassifyCache classifies a tool cache. Caches are always regenerable.
-func ClassifyCache(c CacheSpec) Decision {
+// ClassifyCache classifies a tool cache. Caches are always regenerable. storeVersions
+// lists versioned store directories (pnpm's v3, v10, ...) found inside the cache.
+func ClassifyCache(c CacheSpec, storeVersions []string) Decision {
 	ev := []string{fmt.Sprintf("%s cache; regenerated on demand", c.Tool)}
 	ev = append(ev, cacheHints[c.Tool]...)
+	if c.Tool == "pnpm" && len(storeVersions) > 0 {
+		vs := append([]string{}, storeVersions...)
+		sort.Slice(vs, func(i, j int) bool { return versionNumber(vs[i]) < versionNumber(vs[j]) })
+		ev = append(ev,
+			"store versions present: "+strings.Join(vs, ", "),
+			"pnpm store prune only prunes the store version used by the installed pnpm (see `pnpm store path`); other versions are left untouched")
+	}
 	return Decision{Safe, c.Tool + " cache", ev}
+}
+
+// versionNumber parses "v10" as 10; anything else sorts last.
+func versionNumber(v string) int {
+	n, err := strconv.Atoi(strings.TrimPrefix(v, "v"))
+	if err != nil || !strings.HasPrefix(v, "v") {
+		return int(^uint(0) >> 1)
+	}
+	return n
+}
+
+// IsStoreVersionDir reports whether name looks like a versioned store dir ("v10").
+func IsStoreVersionDir(name string) bool {
+	rest, ok := strings.CutPrefix(name, "v")
+	if !ok || rest == "" {
+		return false
+	}
+	_, err := strconv.Atoi(rest)
+	return err == nil
 }
 
 // SizeEvidence explains how Bytes was computed.
@@ -303,4 +336,31 @@ func latest(a, b time.Time) time.Time {
 		return b
 	}
 	return a
+}
+
+// cacheLockHolders names the executables that hold a tool's cache lock while running.
+var cacheLockHolders = map[string][]string{
+	"uv": {"uv", "uvx"},
+}
+
+// CacheUsesLock reports whether cleaning tool's cache waits on a lock held by the tool.
+func CacheUsesLock(tool string) bool { return len(cacheLockHolders[tool]) > 0 }
+
+// CacheBusy returns the processes that hold the cache lock of tool, matched by
+// executable basename. Only tools whose cleanup waits on a lock are listed.
+func CacheBusy(tool string, procs []Process) []Process {
+	var busy []Process
+	for _, p := range procs {
+		base := p.Command
+		if i := strings.LastIndexByte(base, '/'); i >= 0 {
+			base = base[i+1:]
+		}
+		for _, name := range cacheLockHolders[tool] {
+			if base == name {
+				busy = append(busy, p)
+				break
+			}
+		}
+	}
+	return busy
 }

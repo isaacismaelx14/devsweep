@@ -45,7 +45,7 @@ func TestCacheCommands(t *testing.T) {
 	}{
 		{"pnpm", []string{"pnpm", "store", "prune"}, nil},
 		{"npm", []string{"npm", "cache", "clean", "--force"}, nil},
-		{"uv", []string{"uv", "cache", "prune"}, []string{"UV_LOCK_TIMEOUT=30"}},
+		{"uv", []string{"uv", "cache", "prune"}, []string{"UV_LOCK_TIMEOUT=5"}},
 		{"homebrew", []string{"brew", "cleanup", "-s", "--prune=all"}, []string{"HOMEBREW_NO_AUTOREMOVE=1"}},
 	}
 	for _, tt := range tests {

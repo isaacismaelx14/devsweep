@@ -261,7 +261,7 @@ func TestClassifyNodeModules(t *testing.T) {
 func TestClassifyCache(t *testing.T) {
 	for _, c := range KnownCaches("/home/u") {
 		t.Run(c.Tool, func(t *testing.T) {
-			got := ClassifyCache(c)
+			got := ClassifyCache(c, nil)
 			if got.Verdict != Safe {
 				t.Fatalf("verdict = %s, want safe", got.Verdict)
 			}
@@ -273,7 +273,7 @@ func TestClassifyCache(t *testing.T) {
 }
 
 func TestClassifyCacheUVWarnsAboutLock(t *testing.T) {
-	got := ClassifyCache(CacheSpec{Tool: "uv", Path: "/home/u/.cache/uv"})
+	got := ClassifyCache(CacheSpec{Tool: "uv", Path: "/home/u/.cache/uv"}, nil)
 	hasEvidence(t, got.Evidence, "lock")
 	hasEvidence(t, got.Evidence, "uvx")
 }
@@ -355,5 +355,57 @@ func TestSummarizeCountsOnlySafe(t *testing.T) {
 	}
 	if v, ok := got.ByKind[KindCache]; !ok || v != 0 {
 		t.Errorf("every kind must be present for a stable contract: %v", got.ByKind)
+	}
+}
+
+func TestOnlyPnpmStoreHasUnknownSize(t *testing.T) {
+	for _, c := range KnownCaches("/home/u") {
+		if c.SizeUnknown != (c.Tool == "pnpm") {
+			t.Errorf("%s: SizeUnknown = %v", c.Tool, c.SizeUnknown)
+		}
+	}
+}
+
+func TestPnpmStoreEvidenceIsHonest(t *testing.T) {
+	got := ClassifyCache(CacheSpec{Tool: "pnpm", Path: "/home/u/Library/pnpm/store", SizeUnknown: true}, []string{"v11", "v3", "v10"})
+	if got.Verdict != Safe {
+		t.Fatalf("verdict = %s", got.Verdict)
+	}
+	hasEvidence(t, got.Evidence, "not estimated")
+	hasEvidence(t, got.Evidence, "APFS clones")
+	hasEvidence(t, got.Evidence, "store versions present: v3, v10, v11")
+	hasEvidence(t, got.Evidence, "only prunes the store version used by the installed pnpm")
+	if none := ClassifyCache(CacheSpec{Tool: "pnpm", SizeUnknown: true}, nil); len(none.Evidence) == 0 {
+		t.Fatal("expected evidence without versions too")
+	}
+}
+
+func TestIsStoreVersionDir(t *testing.T) {
+	for name, want := range map[string]bool{"v3": true, "v10": true, "v": false, "vX": false, "files": false, "3": false, "v1.2": false} {
+		if got := IsStoreVersionDir(name); got != want {
+			t.Errorf("IsStoreVersionDir(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestCacheBusy(t *testing.T) {
+	procs := []Process{{PID: 1, Command: "zsh"}, {PID: 2, Command: "uvx"}, {PID: 3, Command: "/opt/homebrew/bin/uv"}, {PID: 4, Command: "uvicorn"}}
+	got := CacheBusy("uv", procs)
+	if len(got) != 2 || got[0].PID != 2 || got[1].PID != 3 {
+		t.Fatalf("busy = %+v, want uvx and uv (not uvicorn)", got)
+	}
+	if got := CacheBusy("npm", procs); len(got) != 0 {
+		t.Fatalf("only uv holds a cache lock: %+v", got)
+	}
+	if got := CacheBusy("uv", []Process{{PID: 9, Command: "node"}}); len(got) != 0 {
+		t.Fatalf("busy = %+v", got)
+	}
+}
+
+func TestCacheUsesLock(t *testing.T) {
+	for _, c := range KnownCaches("/h") {
+		if got := CacheUsesLock(c.Tool); got != (c.Tool == "uv") {
+			t.Errorf("%s: CacheUsesLock = %v", c.Tool, got)
+		}
 	}
 }
