@@ -2,6 +2,8 @@
 package fsys
 
 import (
+	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -19,6 +21,26 @@ type OS struct{}
 func (OS) ReadDir(dir string) ([]fs.DirEntry, error) { return os.ReadDir(dir) }
 func (OS) Lstat(path string) (fs.FileInfo, error)    { return os.Lstat(path) }
 func (OS) RealPath(path string) (string, error)      { return filepath.EvalSymlinks(path) }
+
+// maxReadFile bounds ReadFile; it is meant for small metadata files like package.json.
+const maxReadFile = 1 << 20
+
+// ReadFile reads a small regular file. O_NOFOLLOW refuses a symlink at path itself.
+func (OS) ReadFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > maxReadFile {
+		return nil, &fs.PathError{Op: "read", Path: path, Err: errors.New("not a small regular file")}
+	}
+	return io.ReadAll(io.LimitReader(f, maxReadFile))
+}
 
 type inode struct {
 	dev int32

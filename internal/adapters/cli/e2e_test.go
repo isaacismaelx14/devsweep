@@ -32,6 +32,7 @@ type world struct {
 	main, wt, wtNM    string
 	plainNM, planPath string
 	procs             procList
+	pnpm              scan.PnpmRunners
 	now               time.Time
 }
 
@@ -55,13 +56,14 @@ func newWorld(t *testing.T) *world {
 
 func (w *world) env(stdout *bytes.Buffer) cli.Env {
 	git := gitrepo.Repo{BaseEnv: testgit.Env()}
-	scanner := scan.Service{FS: fsys.OS{}, Git: git, Procs: w.procs, NewSizer: func() scan.Sizer { return fsys.NewSizer() }}
+	scanner := scan.Service{FS: fsys.OS{}, Git: git, Procs: w.procs, NewSizer: func() scan.Sizer { return fsys.NewSizer() }, Pnpm: w.pnpm}
 	return cli.Env{
 		Home: w.home, Cwd: w.root, Now: func() time.Time { return w.now },
 		Scanner: scanner,
 		Applier: apply.Service{
 			Classifier: scanner, FS: fsys.OS{}, Git: git,
 			Executor: reclaim.Executor{Runner: reclaim.ExecRunner{}, BaseEnv: testgit.Env()},
+			Pnpm:     w.pnpm,
 		},
 		Stdout: stdout, Stderr: &bytes.Buffer{},
 	}
@@ -298,4 +300,41 @@ func snapshot(t *testing.T, root string) string {
 		t.Fatal(err)
 	}
 	return b.String()
+}
+
+// movingStore is a pnpm whose reported store path can change between scan and apply.
+type movingStore struct{ runner cleanup.PnpmRunner }
+
+func (m *movingStore) Discover(string) ([]cleanup.PnpmRunner, []error) {
+	return []cleanup.PnpmRunner{m.runner}, nil
+}
+
+func (m *movingStore) StorePath(cleanup.PnpmRunner, string) (string, error) {
+	return m.runner.StorePath, nil
+}
+
+func TestE2EPnpmStoreDryRunAndStorePathMismatch(t *testing.T) {
+	w := newWorld(t)
+	store := filepath.Join(w.home, "Library", "pnpm", "store", "v10")
+	testgit.WriteFile(t, filepath.Join(store, "files", "00", "x"), "x")
+	pnpm := &movingStore{runner: cleanup.PnpmRunner{Exec: "/nonexistent/pnpm", Version: "10.33.0", Active: true, StorePath: store}}
+	w.pnpm = pnpm
+	ids := w.scan()
+	id := requireSafe(t, ids, store)
+
+	code, events := w.apply(id)
+	ev := candidateEvents(events)
+	if code != cli.ExitOK || len(ev) != 1 || ev[0]["status"] != "would_remove" || !strings.Contains(ev[0]["reason"].(string), "would run /nonexistent/pnpm store prune") {
+		t.Fatalf("dry run exit %d events %v", code, ev)
+	}
+
+	pnpm.runner.StorePath = filepath.Join(filepath.Dir(store), "v11")
+	code, events = w.apply("--yes", id)
+	ev = candidateEvents(events)
+	if code != cli.ExitSkipped || len(ev) != 1 || ev[0]["status"] != "skipped" {
+		t.Fatalf("mismatch exit %d events %v", code, ev)
+	}
+	if !exists(t, filepath.Join(store, "files", "00", "x")) {
+		t.Fatal("store must be untouched")
+	}
 }

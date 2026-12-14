@@ -3,46 +3,25 @@
 package reclaim
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 
+	"github.com/isaacismaelx14/devsweep/internal/adapters/command"
 	"github.com/isaacismaelx14/devsweep/internal/apply"
 	"github.com/isaacismaelx14/devsweep/internal/cleanup"
 )
 
-// Command is an external program invocation.
-type Command struct {
-	Name string
-	Args []string
-	Env  []string
-}
-
-// Runner runs external programs.
-type Runner interface {
-	LookPath(name string) (string, error)
-	Run(c Command) (stdout, stderr string, err error)
-}
-
-// ExecRunner is the real Runner.
-type ExecRunner struct{}
-
-func (ExecRunner) LookPath(name string) (string, error) { return exec.LookPath(name) }
-
-func (ExecRunner) Run(c Command) (string, string, error) {
-	cmd := exec.Command(c.Name, c.Args...)
-	cmd.Env = c.Env
-	var out, errOut bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errOut
-	err := cmd.Run()
-	return out.String(), errOut.String(), err
-}
+// Command, Runner and ExecRunner are the shared command port.
+type (
+	Command    = command.Command
+	Runner     = command.Runner
+	ExecRunner = command.Exec
+)
 
 // Executor implements apply.Executor.
 type Executor struct {
@@ -76,9 +55,6 @@ func (e Executor) RemoveNodeModules(path string) error {
 // CleanCache uses each tool's own cleanup where one exists.
 func (e Executor) CleanCache(c cleanup.CacheSpec) error {
 	switch c.Tool {
-	case "pnpm":
-		_, err := e.run("pnpm", []string{"store", "prune"}, e.env(true))
-		return err
 	case "npm":
 		_, err := e.run("npm", []string{"cache", "clean", "--force"}, e.env(true))
 		return err
@@ -98,12 +74,34 @@ func (e Executor) CleanCache(c cleanup.CacheSpec) error {
 	return fmt.Errorf("no cleanup action for cache tool %q", c.Tool)
 }
 
+// PrunePnpmStore runs `store prune` with the pnpm that owns the store, from home so no
+// project's packageManager or .npmrc applies. It returns pnpm's output, one line per
+// "; "-separated part.
+func (e Executor) PrunePnpmStore(r cleanup.PnpmRunner, home string) (string, error) {
+	argv := r.Argv("store", "prune")
+	out, err := e.runIn(home, argv[0], argv[1:], append(e.env(true), r.Env()...))
+	if err != nil {
+		return "", err
+	}
+	var lines []string
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	return strings.Join(lines, "; "), nil
+}
+
 // run returns combined stdout+stderr so callers can inspect tool messages.
 func (e Executor) run(name string, args, env []string) (string, error) {
+	return e.runIn("", name, args, env)
+}
+
+func (e Executor) runIn(dir, name string, args, env []string) (string, error) {
 	if _, err := e.Runner.LookPath(name); err != nil {
 		return "", fmt.Errorf("%s: %w", name, apply.ErrToolMissing)
 	}
-	stdout, stderr, err := e.Runner.Run(Command{Name: name, Args: args, Env: env})
+	stdout, stderr, err := e.Runner.Run(Command{Name: name, Args: args, Env: env, Dir: dir})
 	out := strings.TrimSpace(stdout + "\n" + stderr)
 	if err != nil {
 		msg := strings.TrimSpace(stderr)

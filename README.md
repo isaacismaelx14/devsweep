@@ -42,7 +42,7 @@ When several conditions hold, the highest code wins: 4, then 3, then 2.
 |---|---|
 | 0 | Every requested candidate was handled (`removed`, or `would_remove` in a dry run) |
 | 1 | Usage error. This includes a missing or unreadable plan, or a `schema_version` other than 1. |
-| 2 | At least one candidate was skipped: its state changed, it is no longer safe, its ID is not in the plan, the plan entry was tampered with, a guard refused it, the tool is missing, or uv is locked. |
+| 2 | At least one candidate was skipped: its state changed, a pnpm runner no longer reports the store path, it is no longer safe, its ID is not in the plan, the plan entry was tampered with, a guard refused it, the tool is missing, or uv is locked. |
 | 3 | The OS denied access while checking a candidate |
 | 4 | At least one candidate failed during execution, for example because git refused to remove the worktree |
 
@@ -68,7 +68,7 @@ When several conditions hold, the highest code wins: 4, then 3, then 2.
    |---|---|
    | worktree | `git -C <main repo> worktree remove <path>`, **without `--force`**. Git itself refuses dirty or locked worktrees, and the branch is kept. devsweep never runs `rm -rf` on a worktree. |
    | node_modules | The tree is removed. Symlinks inside it are removed, not followed. |
-   | pnpm store | `pnpm store prune` |
+   | pnpm_store | `<runner> store prune`, run from the home directory with the pnpm that owns this store version. Right before acting, devsweep asks that runner for `store path` again; if it no longer prints this exact directory, or the runner is gone, the store is skipped (exit 2). Corepack runners get `COREPACK_ENABLE_NETWORK=0` and `COREPACK_ENABLE_DOWNLOAD_PROMPT=0`. The event reason carries pnpm's output summary. `freed_bytes` stays 0 because what a prune frees is unknown. A dry run performs the same check and reports the exact command. |
    | `~/.npm/_cacache` | `npm cache clean --force` |
    | `~/.cache/uv` | `uv cache prune`, **without `--force`**. If a `uv` or `uvx` process is running (from `lsof`), the cache is skipped at once with "locked by a running uv process", in dry runs too. Otherwise prune runs with `UV_LOCK_TIMEOUT=5`, and a lock or timeout reported by uv is skipped with the same reason. |
    | Homebrew | `brew cleanup -s --prune=all` with `HOMEBREW_NO_AUTOREMOVE=1`, so formulae are never autoremoved. Note that this also prunes old formula versions. |
@@ -131,11 +131,12 @@ The future menu-bar app relies on this document, so treat it as a public contrac
 | Field | Notes |
 |---|---|
 | `id` | First 16 hex characters of `sha256(kind + "\0" + absolute path)`. The same path always gets the same ID, so a future `apply <ids>` can reference it. |
-| `kind` | `worktree`, `node_modules` or `cache`. |
+| `kind` | `worktree`, `node_modules`, `cache` or `pnpm_store`. |
+| `runner` | Only on a safe `pnpm_store`: the pnpm that would prune it (`exec`, `version`, `corepack`, `active`, `store_path`). Omitted otherwise. |
 | `verdict` | `safe`, `keep` or `needs_review`. |
 | `bytes` | Unique allocated bytes (see rule 6). A candidate excludes nested candidates, so no byte is counted twice. |
 | `evidence` | Always an array of the facts behind the verdict. It is `[]` when empty, never `null`. |
-| `totals` | Counts only `safe` candidates. `by_kind` always has all three kinds. |
+| `totals` | Counts only `safe` candidates. `by_kind` always has every kind. |
 | `errors` | Always an array. `kind` is `permission`, `not_found` or `other`. |
 | Order | Candidates are sorted by `path`, then `kind`. |
 
@@ -170,12 +171,18 @@ The future menu-bar app relies on this document, so treat it as a public contrac
    - `~/Library/Developer/Xcode/DerivedData`
    - `~/Library/Caches/Homebrew`
    - `~/.cache/uv`
-   - `~/Library/pnpm/store`
 
    The evidence suggests each tool's own clean command. For uv, it warns that a running uv process holds a lock and that a forced clean breaks running uvx-based tools.
 
-   The pnpm store is reported with `bytes: 0` and is not walked. Projects import packages from it as APFS clones (`nlink=1`) or hardlinks, so its disk usage says nothing about what `pnpm store prune` frees: prune only removes packages no project references, in the store version the installed pnpm uses. The evidence lists the store versions present (for example `v3, v10, v11`); older versions are never pruned by a newer pnpm.
-9. **Walking.** devsweep:
+   pnpm stores are their own kind; see the next rule.
+9. **pnpm stores** (`pnpm_store`): one candidate per store version directory (`v3`, `v10`, `v11`, ...). These live under the parent of the PATH pnpm's `store path`, falling back to `~/Library/pnpm/store`.
+   - **Runners** are the pnpm on `PATH`, every `~/.nvm/versions/node/*/bin/pnpm`, and every version in the corepack cache (`corepack pnpm@<version>`, offline). Each one runs `store path` from the home directory. The store a runner owns is whatever it prints, never inferred from its version number.
+   - **Safe** when a runner reports this exact directory. The action is `store prune` with that runner. If several runners report it, the PATH pnpm is preferred, then the highest version. `bytes` is 0: projects import from the store as APFS clones or hardlinks, so reclaim is unknown. With pnpm 10 or older, prune decides what is unreferenced by link count, and APFS clones have a single link, so it can empty the whole store: installed projects keep working, but the next `pnpm install` in pinned checkouts re-downloads everything. The evidence carries this warning.
+   - **needs_review** when no runner reports it, no checkout pins it, and it has been idle for at least 30 days. The evidence suggests removing the whole store by hand. devsweep never deletes a whole store.
+   - **keep** otherwise: no matching pnpm is installed, and the store is pinned, was written recently, or its last write is unknown.
+   - **Last write** is the newest mtime of the entries up to two levels inside the store (for example `files/ab` or `index`). The store's own mtime is ignored: it only changes when top-level entries are added.
+   - **Pinned by** counts checkouts (main repos and linked worktrees) whose `package.json` `packageManager` is `pnpm@<major>...`, where some discovered runner of that major reports this store.
+10. **Walking.** devsweep:
    - Never follows symlinks. Only the `--root` paths themselves are resolved.
    - Never descends into `node_modules` or `.git`.
    - Skips `.Trash`, `.Trashes` and `~/Library`, except for the explicit cache paths above.
@@ -190,7 +197,7 @@ The output does not depend on `--jobs`:
 - Discovery results are merged in directory-entry order, and git facts are applied in walk order.
 - Sizing has two steps. Concurrent walkers add up blocks of files with one link and record files with several links. Then a sequential pass attributes each shared `(device, inode)` to the first candidate in priority order (non-safe first, then by path).
 
-`--timings` prints the duration of each phase (`walk`, `lsof`, `git`, `sizing`) to stderr. `sizing` is the time left after `git`, because the two overlap. `--profile PATH` writes a CPU profile.
+`--timings` prints the duration of each phase (`walk`, `lsof`, `git`, `pnpm`, `sizing`). pnpm runner discovery runs in the background from the start, so the `pnpm` phase only shows what is left to wait for. Timings go to stderr. `sizing` is the time left after `git`, because the two overlap. `--profile PATH` writes a CPU profile.
 
 ## Architecture
 
@@ -205,6 +212,8 @@ internal/apply/          use case: re-verifies and reclaims plan candidates (Cla
 internal/adapters/fsys/     read-only filesystem and inode-deduplicating sizer
 internal/adapters/gitrepo/  git metadata reader and read-only git status
 internal/adapters/procs/    lsof-based process cwd lister
+internal/adapters/pnpmrun/  finds offline pnpm runners and asks each for its store path
+internal/adapters/command/  external command port shared by adapters
 internal/adapters/reclaim/  the only code that removes anything; commands go through a Runner port
 internal/adapters/cli/      flag parsing, JSON contract, NDJSON events, human output
 internal/testgit/        helpers that build real, isolated git repos in tests

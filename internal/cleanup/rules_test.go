@@ -261,7 +261,7 @@ func TestClassifyNodeModules(t *testing.T) {
 func TestClassifyCache(t *testing.T) {
 	for _, c := range KnownCaches("/home/u") {
 		t.Run(c.Tool, func(t *testing.T) {
-			got := ClassifyCache(c, nil)
+			got := ClassifyCache(c)
 			if got.Verdict != Safe {
 				t.Fatalf("verdict = %s, want safe", got.Verdict)
 			}
@@ -273,7 +273,7 @@ func TestClassifyCache(t *testing.T) {
 }
 
 func TestClassifyCacheUVWarnsAboutLock(t *testing.T) {
-	got := ClassifyCache(CacheSpec{Tool: "uv", Path: "/home/u/.cache/uv"}, nil)
+	got := ClassifyCache(CacheSpec{Tool: "uv", Path: "/home/u/.cache/uv"})
 	hasEvidence(t, got.Evidence, "lock")
 	hasEvidence(t, got.Evidence, "uvx")
 }
@@ -285,7 +285,6 @@ func TestKnownCaches(t *testing.T) {
 		"/home/u/Library/Developer/Xcode/DerivedData",
 		"/home/u/Library/Caches/Homebrew",
 		"/home/u/.cache/uv",
-		"/home/u/Library/pnpm/store",
 	}
 	got := KnownCaches("/home/u")
 	if len(got) != len(want) {
@@ -355,28 +354,6 @@ func TestSummarizeCountsOnlySafe(t *testing.T) {
 	}
 	if v, ok := got.ByKind[KindCache]; !ok || v != 0 {
 		t.Errorf("every kind must be present for a stable contract: %v", got.ByKind)
-	}
-}
-
-func TestOnlyPnpmStoreHasUnknownSize(t *testing.T) {
-	for _, c := range KnownCaches("/home/u") {
-		if c.SizeUnknown != (c.Tool == "pnpm") {
-			t.Errorf("%s: SizeUnknown = %v", c.Tool, c.SizeUnknown)
-		}
-	}
-}
-
-func TestPnpmStoreEvidenceIsHonest(t *testing.T) {
-	got := ClassifyCache(CacheSpec{Tool: "pnpm", Path: "/home/u/Library/pnpm/store", SizeUnknown: true}, []string{"v11", "v3", "v10"})
-	if got.Verdict != Safe {
-		t.Fatalf("verdict = %s", got.Verdict)
-	}
-	hasEvidence(t, got.Evidence, "not estimated")
-	hasEvidence(t, got.Evidence, "APFS clones")
-	hasEvidence(t, got.Evidence, "store versions present: v3, v10, v11")
-	hasEvidence(t, got.Evidence, "only prunes the store version used by the installed pnpm")
-	if none := ClassifyCache(CacheSpec{Tool: "pnpm", SizeUnknown: true}, nil); len(none.Evidence) == 0 {
-		t.Fatal("expected evidence without versions too")
 	}
 }
 

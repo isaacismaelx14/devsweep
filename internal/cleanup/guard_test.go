@@ -97,3 +97,21 @@ func TestCheckRemovable(t *testing.T) {
 		})
 	}
 }
+
+func TestGuardPnpmStore(t *testing.T) {
+	env := GuardEnv{Roots: []string{"/r"}, Home: "/h"}
+	ok := Target{Kind: KindPnpmStore, Path: "/h/Library/pnpm/store/v10", Exists: true, IsDir: true}
+	if err := CheckRemovable(ok, env); err != nil {
+		t.Fatalf("store version dir outside roots must pass: %v", err)
+	}
+	bad := ok
+	bad.Path = "/h/Library/pnpm/store"
+	if err := CheckRemovable(bad, env); err == nil {
+		t.Fatal("the store root is not a version dir")
+	}
+	link := ok
+	link.IsSymlink = true
+	if err := CheckRemovable(link, env); err == nil {
+		t.Fatal("symlinked store must be refused")
+	}
+}

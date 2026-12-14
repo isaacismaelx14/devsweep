@@ -18,6 +18,7 @@ var _ apply.Executor = Executor{}
 
 type fakeRunner struct {
 	missing map[string]bool
+	stdout  string
 	stderr  string
 	err     error
 	calls   []Command
@@ -32,7 +33,7 @@ func (f *fakeRunner) LookPath(name string) (string, error) {
 
 func (f *fakeRunner) Run(c Command) (string, string, error) {
 	f.calls = append(f.calls, c)
-	return "", f.stderr, f.err
+	return f.stdout, f.stderr, f.err
 }
 
 func baseEnv() []string { return []string{"PATH=/bin", "GIT_DIR=/evil", "HOME=/h"} }
@@ -43,7 +44,6 @@ func TestCacheCommands(t *testing.T) {
 		argv    []string
 		wantEnv []string
 	}{
-		{"pnpm", []string{"pnpm", "store", "prune"}, nil},
 		{"npm", []string{"npm", "cache", "clean", "--force"}, nil},
 		{"uv", []string{"uv", "cache", "prune"}, []string{"UV_LOCK_TIMEOUT=5"}},
 		{"homebrew", []string{"brew", "cleanup", "-s", "--prune=all"}, []string{"HOMEBREW_NO_AUTOREMOVE=1"}},
@@ -74,8 +74,8 @@ func TestCacheCommands(t *testing.T) {
 }
 
 func TestMissingToolIsReportedNotRun(t *testing.T) {
-	for _, tool := range []string{"pnpm", "npm", "uv", "homebrew"} {
-		r := &fakeRunner{missing: map[string]bool{"pnpm": true, "npm": true, "uv": true, "brew": true}}
+	for _, tool := range []string{"npm", "uv", "homebrew"} {
+		r := &fakeRunner{missing: map[string]bool{"npm": true, "uv": true, "brew": true}}
 		err := Executor{Runner: r}.CleanCache(cleanup.CacheSpec{Tool: tool})
 		if !errors.Is(err, apply.ErrToolMissing) || len(r.calls) != 0 {
 			t.Errorf("%s: err = %v, calls = %v", tool, err, r.calls)
@@ -259,5 +259,57 @@ func TestRealWorktreeRemoveRefusesDirtyWorktree(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(wt, "README")); string(b) != "uncommitted\n" {
 		t.Fatal("dirty worktree was touched")
+	}
+}
+
+func TestPrunePnpmStoreRunsTheOwningRunnerFromHome(t *testing.T) {
+	tests := []struct {
+		name    string
+		runner  cleanup.PnpmRunner
+		argv    []string
+		wantEnv []string
+	}{
+		{"binary", cleanup.PnpmRunner{Exec: "/n/v22/bin/pnpm", Version: "10.33.0"},
+			[]string{"/n/v22/bin/pnpm", "store", "prune"}, []string{"npm_config_manage_package_manager_versions=false"}},
+		{"corepack", cleanup.PnpmRunner{Exec: "/usr/local/bin/corepack", Version: "9.15.0", Corepack: true},
+			[]string{"/usr/local/bin/corepack", "pnpm@9.15.0", "store", "prune"},
+			[]string{"COREPACK_ENABLE_NETWORK=0", "COREPACK_ENABLE_DOWNLOAD_PROMPT=0"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &fakeRunner{stdout: "Removed all cached metadata files\nRemoved 4528 files\nRemoved 123 packages\n"}
+			summary, err := (Executor{Runner: r, BaseEnv: baseEnv()}).PrunePnpmStore(tt.runner, "/h")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if summary != "Removed all cached metadata files; Removed 4528 files; Removed 123 packages" {
+				t.Errorf("summary = %q", summary)
+			}
+			c := r.calls[0]
+			if got := append([]string{c.Name}, c.Args...); len(r.calls) != 1 || !slices.Equal(got, tt.argv) {
+				t.Fatalf("argv = %q, want %q", got, tt.argv)
+			}
+			if c.Dir != "/h" {
+				t.Errorf("cwd = %q, want home", c.Dir)
+			}
+			for _, kv := range append([]string{"PATH=/bin", "HOME=/h"}, tt.wantEnv...) {
+				if !slices.Contains(c.Env, kv) {
+					t.Errorf("env %q lacks %q", c.Env, kv)
+				}
+			}
+		})
+	}
+}
+
+func TestPrunePnpmStoreFailures(t *testing.T) {
+	cp := cleanup.PnpmRunner{Exec: "/usr/local/bin/corepack", Version: "9.15.0", Corepack: true}
+	missing := &fakeRunner{missing: map[string]bool{"/usr/local/bin/corepack": true}}
+	if _, err := (Executor{Runner: missing}).PrunePnpmStore(cp, "/h"); !errors.Is(err, apply.ErrToolMissing) {
+		t.Fatalf("missing runner: %v", err)
+	}
+	failing := &fakeRunner{err: errors.New("exit status 1"), stderr: "Usage Error: Network access disabled"}
+	_, err := (Executor{Runner: failing}).PrunePnpmStore(cp, "/h")
+	if err == nil || !strings.Contains(err.Error(), "Network access disabled") {
+		t.Fatalf("failure must carry pnpm's message: %v", err)
 	}
 }

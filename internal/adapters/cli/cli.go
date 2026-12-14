@@ -193,13 +193,37 @@ type jsonPlan struct {
 }
 
 type jsonCandidate struct {
-	ID       string   `json:"id"`
-	Kind     string   `json:"kind"`
-	Path     string   `json:"path"`
-	Bytes    int64    `json:"bytes"`
-	Reason   string   `json:"reason"`
-	Verdict  string   `json:"verdict"`
-	Evidence []string `json:"evidence"`
+	ID       string      `json:"id"`
+	Kind     string      `json:"kind"`
+	Path     string      `json:"path"`
+	Bytes    int64       `json:"bytes"`
+	Reason   string      `json:"reason"`
+	Verdict  string      `json:"verdict"`
+	Evidence []string    `json:"evidence"`
+	Runner   *jsonRunner `json:"runner,omitempty"`
+}
+
+// jsonRunner is the pnpm that would prune a pnpm_store candidate.
+type jsonRunner struct {
+	Exec      string `json:"exec"`
+	Version   string `json:"version"`
+	Corepack  bool   `json:"corepack"`
+	Active    bool   `json:"active"`
+	StorePath string `json:"store_path"`
+}
+
+func toJSONRunner(r *cleanup.PnpmRunner) *jsonRunner {
+	if r == nil {
+		return nil
+	}
+	return &jsonRunner{Exec: r.Exec, Version: r.Version, Corepack: r.Corepack, Active: r.Active, StorePath: r.StorePath}
+}
+
+func fromJSONRunner(r *jsonRunner) *cleanup.PnpmRunner {
+	if r == nil {
+		return nil
+	}
+	return &cleanup.PnpmRunner{Exec: r.Exec, Version: r.Version, Corepack: r.Corepack, Active: r.Active, StorePath: r.StorePath}
 }
 
 type jsonTotals struct {
@@ -227,6 +251,7 @@ func writeJSON(w io.Writer, p scan.Plan) error {
 		doc.Candidates = append(doc.Candidates, jsonCandidate{
 			ID: c.ID, Kind: string(c.Kind), Path: c.Path, Bytes: c.Bytes,
 			Reason: c.Reason, Verdict: string(c.Verdict), Evidence: append([]string{}, c.Evidence...),
+			Runner: toJSONRunner(c.Runner),
 		})
 	}
 	for _, k := range cleanup.AllKinds {

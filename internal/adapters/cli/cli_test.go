@@ -161,6 +161,41 @@ func TestJSONContract(t *testing.T) {
 	if errs, ok := doc["errors"].([]any); !ok || len(errs) != 0 {
 		t.Errorf("errors must be [] when empty, got %v", doc["errors"])
 	}
+	if _, ok := first["runner"]; ok {
+		t.Errorf("runner is omitted when absent: %v", first)
+	}
+}
+
+func TestJSONPnpmStoreRunnerRoundTrips(t *testing.T) {
+	r := &cleanup.PnpmRunner{Exec: "/usr/local/bin/corepack", Version: "9.15.0", Corepack: true, StorePath: "/home/u/Library/pnpm/store/v3"}
+	plan := samplePlan()
+	plan.Candidates = append(plan.Candidates, cleanup.Candidate{
+		ID: cleanup.NewID(cleanup.KindPnpmStore, r.StorePath), Kind: cleanup.KindPnpmStore, Path: r.StorePath,
+		Verdict: cleanup.Safe, Reason: "prunable with pnpm 9.15.0", Evidence: []string{}, Runner: r,
+	})
+	plan.Totals = cleanup.Summarize(plan.Candidates)
+	_, stdout, _ := runCLI(t, &fakeScanner{plan: plan}, "scan", "--json")
+	want := `"runner": {
+        "exec": "/usr/local/bin/corepack",
+        "version": "9.15.0",
+        "corepack": true,
+        "active": false,
+        "store_path": "/home/u/Library/pnpm/store/v3"
+      }`
+	if !strings.Contains(stdout, want) || !strings.Contains(stdout, `"pnpm_store": 0`) {
+		t.Fatalf("runner JSON missing:\n%s", stdout)
+	}
+	path := filepath.Join(t.TempDir(), "plan.json")
+	if err := os.WriteFile(path, []byte(stdout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readPlan(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := got.Candidates[len(got.Candidates)-1]; c.Runner == nil || *c.Runner != *r {
+		t.Fatalf("runner did not round-trip: %+v", c.Runner)
+	}
 }
 
 func TestEmptyPlanEncodesEmptyArrays(t *testing.T) {

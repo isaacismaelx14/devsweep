@@ -101,6 +101,7 @@ func readPlan(path string) (scan.Plan, error) {
 		plan.Candidates = append(plan.Candidates, cleanup.Candidate{
 			ID: c.ID, Kind: cleanup.Kind(c.Kind), Path: c.Path, Bytes: c.Bytes,
 			Reason: c.Reason, Verdict: cleanup.Verdict(c.Verdict), Evidence: c.Evidence,
+			Runner: fromJSONRunner(c.Runner),
 		})
 	}
 	return plan, nil

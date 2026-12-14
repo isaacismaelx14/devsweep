@@ -48,7 +48,7 @@ func CheckRemovable(t Target, env GuardEnv) error {
 		}
 	}
 	switch t.Kind {
-	case KindWorktree, KindNodeModules, KindCache:
+	case KindWorktree, KindNodeModules, KindCache, KindPnpmStore:
 	default:
 		return fmt.Errorf("unknown kind %q", t.Kind)
 	}
@@ -63,6 +63,14 @@ func CheckRemovable(t Target, env GuardEnv) error {
 		return errors.New("a parent directory is a symlink")
 	}
 
+	if t.Kind == KindPnpmStore {
+		// Stores live outside the scan roots; apply separately verifies that a pnpm
+		// reports this exact path as its store before pruning.
+		if !IsStoreVersionDir(filepath.Base(p)) {
+			return errors.New("basename is not a pnpm store version (vN)")
+		}
+		return nil
+	}
 	if t.Kind == KindCache {
 		if env.Home == "" {
 			return errors.New("home directory unknown; cannot verify cache path")

@@ -3,6 +3,7 @@ package scan_test
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -522,7 +523,7 @@ func TestPlanRecordsPhaseTimings(t *testing.T) {
 	for _, ph := range p.Timings {
 		names = append(names, ph.Name)
 	}
-	want := "walk,lsof,git,sizing"
+	want := "walk,lsof,git,pnpm,sizing"
 	if strings.Join(names, ",") != want {
 		t.Fatalf("phases = %v, want %s", names, want)
 	}
@@ -603,22 +604,144 @@ func TestSharedInodeStaysWithKeepUnderConcurrency(t *testing.T) {
 	}
 }
 
-func TestPnpmStoreIsReportedWithoutAnEstimate(t *testing.T) {
-	home := testgit.TempDir(t)
-	store := filepath.Join(home, "Library", "pnpm", "store")
-	testgit.WriteFile(t, filepath.Join(store, "v3", "files", "00", "big"), strings.Repeat("p", 500_000))
-	testgit.WriteFile(t, filepath.Join(store, "v10", "index", "x"), "x")
-	testgit.WriteFile(t, filepath.Join(store, "v10", "notes.txt"), "not a version")
-	testgit.WriteFile(t, filepath.Join(home, ".npm", "_cacache", "i"), strings.Repeat("n", 50_000))
+type fakePnpm struct {
+	runners []cleanup.PnpmRunner
+	errs    []error
+}
 
-	p := service(fakeProcs{}).Run(scan.Options{Roots: []string{testgit.TempDir(t)}, Home: home, Policy: cleanup.DefaultPolicy(), Now: later(1)})
-	c := find(t, p, cleanup.KindCache, store)
-	if c.Verdict != cleanup.Safe || c.Bytes != 0 {
-		t.Fatalf("pnpm store = %s %d bytes, want safe with 0 (unknown)", c.Verdict, c.Bytes)
+func (f fakePnpm) Discover(string) ([]cleanup.PnpmRunner, []error) { return f.runners, f.errs }
+
+func (f fakePnpm) StorePath(r cleanup.PnpmRunner, _ string) (string, error) {
+	for _, x := range f.runners {
+		if x.Exec == r.Exec && x.Version == r.Version {
+			return x.StorePath, nil
+		}
 	}
-	evidence(t, c, "store versions present: v3, v10")
-	npm := find(t, p, cleanup.KindCache, filepath.Join(home, ".npm", "_cacache"))
-	if npm.Bytes < 50_000 || p.Totals.ByKind[cleanup.KindCache] != npm.Bytes {
-		t.Fatalf("npm bytes %d, cache total %d: only measurable caches count", npm.Bytes, p.Totals.ByKind[cleanup.KindCache])
+	return "", errors.New("runner gone")
+}
+
+// ageTree sets the mtime of path and everything below it to t.
+func ageTree(t *testing.T, path string, when time.Time) {
+	t.Helper()
+	err := filepath.WalkDir(path, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		return os.Chtimes(p, when, when)
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
+}
+
+func pinRepo(t *testing.T, dir, packageManager string) {
+	t.Helper()
+	testgit.InitRepo(t, dir)
+	testgit.WriteFile(t, filepath.Join(dir, "package.json"), `{"name":"x","packageManager":"`+packageManager+`"}`)
+}
+
+func TestPnpmStoresAreClassifiedWithDiscoveredRunners(t *testing.T) {
+	root, home := testgit.TempDir(t), testgit.TempDir(t)
+	store := filepath.Join(home, "Library", "pnpm", "store")
+	for _, v := range []string{"v3", "v10", "v11"} {
+		testgit.WriteFile(t, filepath.Join(store, v, "files", "00", "f"), strings.Repeat("p", 50_000))
+	}
+	testgit.WriteFile(t, filepath.Join(store, "tmp", "x"), "not a version")
+	ageTree(t, filepath.Join(store, "v3"), time.Now().Add(-60*cleanup.Day))
+	pinRepo(t, filepath.Join(root, "a"), "pnpm@9.15.0")
+	pinRepo(t, filepath.Join(root, "b"), "pnpm@9.1.0+sha512.abc")
+	pinRepo(t, filepath.Join(root, "c"), "pnpm@11.7.0")
+	pinRepo(t, filepath.Join(root, "d"), "yarn@4.0.0")
+
+	active := cleanup.PnpmRunner{Exec: "/n/pnpm", Version: "11.7.0", Active: true, StorePath: store + "/v11"}
+	// A 9.x runner that reports v10: the mapping follows the reported path.
+	nine := cleanup.PnpmRunner{Exec: "/usr/bin/corepack", Version: "9.15.0", Corepack: true, StorePath: store + "/v10"}
+	svc := service(fakeProcs{})
+	svc.Pnpm = fakePnpm{runners: []cleanup.PnpmRunner{active, nine}, errs: []error{errors.New("corepack pnpm@10.6.2: Network access disabled")}}
+	opts := scan.Options{Roots: []string{root}, Home: home, Policy: cleanup.DefaultPolicy(), Now: time.Now()}
+	p := svc.Run(opts)
+
+	v10 := find(t, p, cleanup.KindPnpmStore, store+"/v10")
+	if v10.Verdict != cleanup.Safe || v10.Runner == nil || *v10.Runner != nine || v10.Bytes != 0 {
+		t.Fatalf("v10 = %+v", v10)
+	}
+	evidence(t, v10, "pinned by 2 checkouts")
+	evidence(t, v10, "reclaim unknown (APFS clones)")
+	v11 := find(t, p, cleanup.KindPnpmStore, store+"/v11")
+	if v11.Verdict != cleanup.Safe || *v11.Runner != active {
+		t.Fatalf("v11 = %+v", v11)
+	}
+	evidence(t, v11, "pinned by 1 checkouts")
+	v3 := find(t, p, cleanup.KindPnpmStore, store+"/v3")
+	if v3.Verdict != cleanup.NeedsReview || v3.Runner != nil {
+		t.Fatalf("v3 = %+v", v3)
+	}
+	absent(t, p, store)
+	absent(t, p, filepath.Join(store, "tmp"))
+	if p.Totals.ByKind[cleanup.KindPnpmStore] != 0 {
+		t.Fatalf("pnpm stores never count as reclaimable bytes: %d", p.Totals.ByKind[cleanup.KindPnpmStore])
+	}
+	if !hasError(p, "Network access disabled") {
+		t.Fatalf("runner errors must be reported: %+v", p.Errors)
+	}
+	for _, c := range []cleanup.Candidate{v3, v10, v11} {
+		fresh, err := svc.Classify(opts, cleanup.KindPnpmStore, c.Path)
+		if err != nil || fresh.Verdict != c.Verdict || !reflect.DeepEqual(fresh.Runner, c.Runner) || !reflect.DeepEqual(fresh.Evidence, c.Evidence) {
+			t.Fatalf("Classify(%s) = %+v, %v; scan said %+v", c.Path, fresh, err, c)
+		}
+	}
+	if _, err := svc.Classify(opts, cleanup.KindPnpmStore, store); err == nil {
+		t.Fatal("the store root is not a candidate")
+	}
+}
+
+func hasError(p scan.Plan, substr string) bool {
+	for _, e := range p.Errors {
+		if strings.Contains(e.Message, substr) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestPnpmStoreRootComesFromTheActiveRunner(t *testing.T) {
+	home := testgit.TempDir(t)
+	custom := filepath.Join(home, "custom-store")
+	testgit.WriteFile(t, filepath.Join(custom, "v10", "files", "00", "f"), "f")
+	testgit.WriteFile(t, filepath.Join(home, "Library", "pnpm", "store", "v3", "files", "00", "f"), "f")
+	svc := service(fakeProcs{})
+	svc.Pnpm = fakePnpm{runners: []cleanup.PnpmRunner{{Exec: "/n/pnpm", Version: "10.33.0", Active: true, StorePath: custom + "/v10"}}}
+	p := svc.Run(scan.Options{Roots: []string{testgit.TempDir(t)}, Home: home, Policy: cleanup.DefaultPolicy(), Now: time.Now()})
+	find(t, p, cleanup.KindPnpmStore, custom+"/v10")
+	absent(t, p, filepath.Join(home, "Library", "pnpm", "store", "v3"))
+}
+
+func TestPnpmStoreRecencyIgnoresTheStoreRootMtime(t *testing.T) {
+	home := testgit.TempDir(t)
+	v3 := filepath.Join(home, "Library", "pnpm", "store", "v3")
+	testgit.WriteFile(t, filepath.Join(v3, "files", "ab", "old"), "o")
+	ageTree(t, filepath.Join(home, "Library"), time.Now().Add(-100*cleanup.Day))
+	svc := service(fakeProcs{})
+	svc.Pnpm = fakePnpm{}
+	opts := scan.Options{Roots: []string{testgit.TempDir(t)}, Home: home, Policy: cleanup.DefaultPolicy(), Now: time.Now()}
+	if c := find(t, svc.Run(opts), cleanup.KindPnpmStore, v3); c.Verdict != cleanup.NeedsReview {
+		t.Fatalf("fully idle store = %s", c.Verdict)
+	}
+
+	// pnpm writes a new file: files/ab changes, while the store root and v3 stay old.
+	testgit.WriteFile(t, filepath.Join(v3, "files", "ab", "new"), "n")
+	old := time.Now().Add(-100 * cleanup.Day)
+	for _, d := range []string{filepath.Dir(v3), v3, filepath.Join(v3, "files")} {
+		if err := os.Chtimes(d, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := find(t, svc.Run(opts), cleanup.KindPnpmStore, v3)
+	if c.Verdict != cleanup.Keep {
+		t.Fatalf("recently written store = %s %v", c.Verdict, c.Evidence)
+	}
+	if !strings.Contains(c.Reason, "written 0 days ago") {
+		t.Fatalf("reason = %q", c.Reason)
+	}
+	evidence(t, c, "last write "+time.Now().Format("2006-01-02"))
 }

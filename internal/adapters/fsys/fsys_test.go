@@ -225,3 +225,20 @@ func TestAttributePriorityIsIndependentOfRequestOrder(t *testing.T) {
 		t.Fatalf("attribution must be repeatable with another priority: %+v", again)
 	}
 }
+
+func TestOSReadFileReadsOnlyRegularFiles(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "package.json"), 10)
+	if b, err := (OS{}).ReadFile(filepath.Join(dir, "package.json")); err != nil || len(b) != 10 {
+		t.Fatalf("got %d bytes, %v", len(b), err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "package.json"), filepath.Join(dir, "link.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (OS{}).ReadFile(filepath.Join(dir, "link.json")); err == nil {
+		t.Fatal("ReadFile must not follow symlinks")
+	}
+	if _, err := (OS{}).ReadFile(dir); err == nil {
+		t.Fatal("ReadFile must refuse directories")
+	}
+}

@@ -18,6 +18,7 @@ import (
 
 type fakeClassifier struct {
 	verdicts map[string]cleanup.Verdict
+	runners  map[string]*cleanup.PnpmRunner
 	err      error
 	calls    []string
 	gotOpts  scan.Options
@@ -33,7 +34,7 @@ func (f *fakeClassifier) Classify(o scan.Options, kind cleanup.Kind, path string
 	if !ok {
 		v = cleanup.Safe
 	}
-	return cleanup.Candidate{ID: cleanup.NewID(kind, path), Kind: kind, Path: path, Verdict: v, Reason: "fresh " + string(v)}, nil
+	return cleanup.Candidate{ID: cleanup.NewID(kind, path), Kind: kind, Path: path, Verdict: v, Reason: "fresh " + string(v), Runner: f.runners[path]}, nil
 }
 
 type fakeExecutor struct {
@@ -49,6 +50,14 @@ func (f *fakeExecutor) RemoveWorktree(main, path string) error {
 func (f *fakeExecutor) RemoveNodeModules(path string) error {
 	f.calls = append(f.calls, "node_modules "+path)
 	return f.err
+}
+
+func (f *fakeExecutor) PrunePnpmStore(r cleanup.PnpmRunner, home string) (string, error) {
+	f.calls = append(f.calls, "pnpm_store "+strings.Join(r.Argv("store", "prune"), " ")+" in "+home)
+	if f.err != nil {
+		return "", f.err
+	}
+	return "Removed 4528 files; Removed 123 packages", nil
 }
 
 func (f *fakeExecutor) CleanCache(c cleanup.CacheSpec) error {
@@ -361,5 +370,94 @@ func TestProcessCheckOnlyForUV(t *testing.T) {
 	f.svc.Procs = procs
 	if o := f.run(true, f.id(0)).only(t); o.Status != Removed || procs.calls != 0 {
 		t.Fatalf("node_modules removal must not depend on uv: %+v (procs calls %d)", o, procs.calls)
+	}
+}
+
+type fakeStorePaths struct {
+	path  string
+	err   error
+	calls int
+}
+
+func (f *fakeStorePaths) Discover(string) ([]cleanup.PnpmRunner, []error) { return nil, nil }
+
+func (f *fakeStorePaths) StorePath(cleanup.PnpmRunner, string) (string, error) {
+	f.calls++
+	return f.path, f.err
+}
+
+type storeFixture struct {
+	*fixture
+	store string
+	paths *fakeStorePaths
+}
+
+func newStoreFixture(t *testing.T) *storeFixture {
+	f := newFixture(t)
+	store := filepath.Join(f.home, "Library", "pnpm", "store", "v10")
+	testgit.WriteFile(t, filepath.Join(store, "files", "00", "x"), "x")
+	f.plan.Candidates = []cleanup.Candidate{cand(cleanup.KindPnpmStore, store, cleanup.Safe, 0)}
+	r := &cleanup.PnpmRunner{Exec: "/usr/local/bin/corepack", Version: "10.6.2", Corepack: true, StorePath: store}
+	f.cls.runners = map[string]*cleanup.PnpmRunner{store: r}
+	paths := &fakeStorePaths{path: store}
+	f.svc.Pnpm = paths
+	return &storeFixture{fixture: f, store: store, paths: paths}
+}
+
+func TestPnpmStorePrunedWithItsRunnerFromHome(t *testing.T) {
+	f := newStoreFixture(t)
+	rec := f.run(true, f.id(0))
+	o := rec.only(t)
+	if o.Status != Removed || o.FreedBytes != 0 || !strings.Contains(o.Reason, "Removed 123 packages") {
+		t.Fatalf("outcome = %+v", o)
+	}
+	want := "pnpm_store /usr/local/bin/corepack pnpm@10.6.2 store prune in " + f.home
+	if len(f.exec.calls) != 1 || f.exec.calls[0] != want {
+		t.Fatalf("calls = %v, want %q", f.exec.calls, want)
+	}
+	if f.paths.calls != 1 {
+		t.Fatalf("store path must be re-checked right before pruning, calls = %d", f.paths.calls)
+	}
+}
+
+func TestPnpmStoreDryRunVerifiesButDoesNotPrune(t *testing.T) {
+	f := newStoreFixture(t)
+	o := f.run(false, f.id(0)).only(t)
+	if o.Status != WouldRemove || o.FreedBytes != 0 || !strings.Contains(o.Reason, "would run /usr/local/bin/corepack pnpm@10.6.2 store prune") {
+		t.Fatalf("outcome = %+v", o)
+	}
+	if len(f.exec.calls) != 0 || f.paths.calls != 1 {
+		t.Fatalf("exec %v, store path calls %d", f.exec.calls, f.paths.calls)
+	}
+}
+
+func TestPnpmStoreSkippedWhenRunnerNoLongerOwnsIt(t *testing.T) {
+	tests := []struct {
+		name   string
+		setup  func(*storeFixture)
+		reason string
+	}{
+		{"store path moved", func(f *storeFixture) { f.paths.path = filepath.Join(filepath.Dir(f.store), "v11") }, "now reports store path"},
+		{"runner broken", func(f *storeFixture) { f.paths.err = errors.New("Network access disabled") }, "Network access disabled"},
+		{"no runner any more", func(f *storeFixture) { f.cls.runners = nil }, "no pnpm runner"},
+		{"store root is not a version", func(f *storeFixture) {
+			f.plan.Candidates = []cleanup.Candidate{cand(cleanup.KindPnpmStore, filepath.Dir(f.store), cleanup.Safe, 0)}
+		}, "guard"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newStoreFixture(t)
+			tt.setup(f)
+			for _, execute := range []bool{false, true} {
+				rec := f.run(execute, f.id(0))
+				o := rec.only(t)
+				if o.Status != Skipped || !strings.Contains(o.Reason, tt.reason) || rec.summary.Skipped != 1 {
+					t.Fatalf("execute=%v: outcome = %+v, want skipped mentioning %q", execute, o, tt.reason)
+				}
+			}
+			if len(f.exec.calls) != 0 {
+				t.Fatalf("must not prune: %v", f.exec.calls)
+			}
+		})
 	}
 }

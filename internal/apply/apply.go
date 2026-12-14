@@ -33,6 +33,8 @@ type Executor interface {
 	RemoveWorktree(mainRepo, path string) error
 	RemoveNodeModules(path string) error
 	CleanCache(c cleanup.CacheSpec) error
+	// PrunePnpmStore runs `store prune` with r from home and returns pnpm's summary.
+	PrunePnpmStore(r cleanup.PnpmRunner, home string) (string, error)
 }
 
 // Status is the outcome of one candidate.
@@ -96,6 +98,8 @@ type Service struct {
 	// Procs, when set, lets a cache whose cleanup waits on a lock (uv) be skipped at
 	// once while its tool runs, instead of waiting for the lock timeout.
 	Procs scan.ProcessLister
+	// Pnpm re-checks, right before pruning, that a runner still owns a store.
+	Pnpm scan.PnpmRunners
 }
 
 // Run handles every selected candidate and returns the summary.
@@ -207,6 +211,10 @@ func (s Service) handle(req Request, c cleanup.Candidate) Outcome {
 		return o
 	}
 
+	if c.Kind == cleanup.KindPnpmStore {
+		return s.pruneStore(req, c, fresh, o)
+	}
+
 	if !req.Execute {
 		o.Status, o.FreedBytes = WouldRemove, c.Bytes
 		return o
@@ -223,6 +231,50 @@ func (s Service) handle(req Request, c cleanup.Candidate) Outcome {
 		return o
 	}
 	o.Status, o.FreedBytes = Removed, c.Bytes
+	return o
+}
+
+// pruneStore prunes a pnpm store with the runner fresh classification chose, after
+// asking that runner once more for its store path. Prune frees an unknown amount, so
+// FreedBytes stays 0.
+func (s Service) pruneStore(req Request, c, fresh cleanup.Candidate, o Outcome) Outcome {
+	if fresh.Runner == nil {
+		o.Reason = "no pnpm runner reports this store any more"
+		return o
+	}
+	r := *fresh.Runner
+	if s.Pnpm == nil {
+		o.Reason = "pnpm runner discovery unavailable"
+		return o
+	}
+	sp, err := s.Pnpm.StorePath(r, req.Home)
+	if err != nil {
+		o.Reason = "runner unavailable: " + err.Error()
+		return o
+	}
+	if filepath.Clean(sp) != c.Path {
+		o.Reason = fmt.Sprintf("%s now reports store path %s", r, sp)
+		return o
+	}
+	argv := strings.Join(r.Argv("store", "prune"), " ")
+	if !req.Execute {
+		o.Status, o.Reason = WouldRemove, "would run "+argv+" from "+req.Home
+		return o
+	}
+	summary, err := s.Executor.PrunePnpmStore(r, req.Home)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrToolMissing):
+			o.Reason = ErrToolMissing.Error()
+		default:
+			o.Status, o.Reason, o.Permission = Failed, err.Error(), errors.Is(err, fs.ErrPermission)
+		}
+		return o
+	}
+	if summary == "" {
+		summary = "no output"
+	}
+	o.Status, o.Reason = Removed, argv+": "+summary
 	return o
 }
 

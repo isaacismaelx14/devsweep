@@ -20,10 +20,11 @@ const (
 	KindWorktree    Kind = "worktree"
 	KindNodeModules Kind = "node_modules"
 	KindCache       Kind = "cache"
+	KindPnpmStore   Kind = "pnpm_store"
 )
 
 // AllKinds lists every kind in a stable order.
-var AllKinds = []Kind{KindWorktree, KindNodeModules, KindCache}
+var AllKinds = []Kind{KindWorktree, KindNodeModules, KindCache, KindPnpmStore}
 
 // Verdict is the classifier's decision for a candidate.
 type Verdict string
@@ -43,6 +44,8 @@ type Candidate struct {
 	Reason   string
 	Verdict  Verdict
 	Evidence []string
+	// Runner is the pnpm that prunes a safe pnpm_store candidate.
+	Runner *PnpmRunner
 }
 
 // Decision is the output of a classification rule.

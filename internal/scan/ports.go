@@ -14,6 +14,8 @@ type FileSystem interface {
 	Lstat(path string) (fs.FileInfo, error)
 	// RealPath resolves symlinks in an existing path.
 	RealPath(path string) (string, error)
+	// ReadFile reads a small regular file and never follows a symlink at path.
+	ReadFile(path string) ([]byte, error)
 }
 
 // SizeRequest is one tree to measure; Exclude lists subtrees to skip.
@@ -90,4 +92,14 @@ type Git interface {
 // ProcessLister returns running processes and their working directories.
 type ProcessLister interface {
 	List() ([]cleanup.Process, error)
+}
+
+// PnpmRunners finds installed pnpm executables that run offline and asks each, from
+// the home directory, which store it uses.
+type PnpmRunners interface {
+	// Discover returns the runners whose store path is known, sorted, plus the errors
+	// of runners that could not report one.
+	Discover(home string) ([]cleanup.PnpmRunner, []error)
+	// StorePath asks one runner for its store path again.
+	StorePath(r cleanup.PnpmRunner, home string) (string, error)
 }

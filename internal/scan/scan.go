@@ -4,6 +4,7 @@
 package scan
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -81,6 +82,8 @@ type Service struct {
 	Git      Git
 	Procs    ProcessLister
 	NewSizer func() Sizer
+	// Pnpm discovers pnpm runners; nil means none are known.
+	Pnpm PnpmRunners
 }
 
 func newRunner(s Service, o Options) *runner {
@@ -153,6 +156,12 @@ func (s Service) Classify(o Options, kind cleanup.Kind, path string) (cleanup.Ca
 		r.readMainRepos()
 		r.classifyWorktrees()
 		r.classifyNodeModules()
+	case cleanup.KindPnpmStore:
+		// Pins come from every repo under the roots, so the roots are walked again.
+		for _, root := range r.resolveRoots() {
+			r.absorb(r.walkDir(root, nil))
+		}
+		r.classifyPnpmStores(<-r.discoverPnpm())
 	default:
 		return cleanup.Candidate{}, fmt.Errorf("unknown kind %q", kind)
 	}
@@ -202,6 +211,7 @@ func (r *runner) phase(name string, fn func()) {
 // Run performs a read-only scan.
 func (s Service) Run(o Options) Plan {
 	r := newRunner(s, o)
+	discovered := r.discoverPnpm()
 	var caches []cleanup.CacheSpec
 	r.phase("walk", func() {
 		caches = r.existingCaches()
@@ -222,6 +232,7 @@ func (s Service) Run(o Options) Plan {
 		r.classifyNodeModules()
 		r.classifyCaches(caches)
 	})
+	r.phase("pnpm", func() { r.classifyPnpmStores(<-discovered) })
 	r.phase("sizing", func() { r.attribute(<-collected, keys) })
 
 	cands := make([]cleanup.Candidate, 0, len(r.pending))
@@ -282,6 +293,7 @@ type runner struct {
 	mains     []*mainRepo
 	worktrees []*worktree
 	nms       []*nodeModules
+	pins      []int
 	pending   []*pending
 
 	procs      []cleanup.Process
@@ -390,10 +402,12 @@ type found struct {
 	mains     []*mainRepo
 	worktrees []*worktree
 	nms       []*nodeModules
+	pins      []int
 	errs      []ScanError
 }
 
 func (f *found) merge(o *found) {
+	f.pins = append(f.pins, o.pins...)
 	f.mains = append(f.mains, o.mains...)
 	f.worktrees = append(f.worktrees, o.worktrees...)
 	f.nms = append(f.nms, o.nms...)
@@ -401,6 +415,7 @@ func (f *found) merge(o *found) {
 }
 
 func (r *runner) absorb(f *found) {
+	r.pins = append(r.pins, f.pins...)
 	r.mains = append(r.mains, f.mains...)
 	r.worktrees = append(r.worktrees, f.worktrees...)
 	r.nms = append(r.nms, f.nms...)
@@ -456,6 +471,11 @@ func (r *runner) walkDir(dir string, own *owner) *found {
 // detectRepo records the repo rooted at dir (if any) into res and returns the owner for
 // everything below dir. It has no other side effects, so walks can run concurrently.
 func (r *runner) detectRepo(dir string, gitEntry fs.DirEntry, own *owner, res *found) *owner {
+	if gitEntry.IsDir() || gitEntry.Type().IsRegular() {
+		if major, ok := r.pnpmPin(dir); ok {
+			res.pins = append(res.pins, major)
+		}
+	}
 	if gitEntry.IsDir() {
 		m := &mainRepo{path: dir, gitDir: filepath.Join(dir, ".git")}
 		res.mains = append(res.mains, m)
@@ -694,26 +714,113 @@ func (r *runner) classifyNodeModules() {
 
 func (r *runner) classifyCaches(caches []cleanup.CacheSpec) {
 	for _, c := range caches {
-		r.add(cleanup.KindCache, c.Path, cleanup.ClassifyCache(c, r.storeVersions(c)), !c.SizeUnknown)
+		r.add(cleanup.KindCache, c.Path, cleanup.ClassifyCache(c), true)
 	}
 }
 
-// storeVersions lists versioned store dirs inside a cache whose size is unknown.
-func (r *runner) storeVersions(c cleanup.CacheSpec) []string {
-	if !c.SizeUnknown {
-		return nil
-	}
-	entries, err := r.svc.FS.ReadDir(c.Path)
+// pnpmPin reads the pnpm major pinned by a repo's package.json packageManager field.
+func (r *runner) pnpmPin(dir string) (int, bool) {
+	b, err := r.svc.FS.ReadFile(filepath.Join(dir, "package.json"))
 	if err != nil {
-		return nil
+		return 0, false
 	}
-	var vs []string
-	for _, e := range entries {
-		if e.IsDir() && cleanup.IsStoreVersionDir(e.Name()) {
-			vs = append(vs, e.Name())
+	var pkg struct {
+		PackageManager string `json:"packageManager"`
+	}
+	if json.Unmarshal(b, &pkg) != nil {
+		return 0, false
+	}
+	return cleanup.PnpmMajor(pkg.PackageManager)
+}
+
+type discovery struct {
+	runners []cleanup.PnpmRunner
+	errs    []error
+}
+
+// discoverPnpm runs runner discovery in the background; it spawns processes and is
+// independent of the walk.
+func (r *runner) discoverPnpm() <-chan discovery {
+	ch := make(chan discovery, 1)
+	if r.svc.Pnpm == nil || r.opts.Home == "" {
+		ch <- discovery{}
+		return ch
+	}
+	go func() {
+		runners, errs := r.svc.Pnpm.Discover(r.opts.Home)
+		ch <- discovery{runners, errs}
+	}()
+	return ch
+}
+
+// pnpmStoreRoot is the parent of the active pnpm's store, else the default location.
+func (r *runner) pnpmStoreRoot(runners []cleanup.PnpmRunner) string {
+	for _, rn := range runners {
+		if rn.Active && rn.StorePath != "" {
+			return filepath.Dir(rn.StorePath)
 		}
 	}
-	return vs
+	return filepath.Join(r.opts.Home, "Library", "pnpm", "store")
+}
+
+// classifyPnpmStores emits one candidate per store version dir. Stores are never
+// measured: what a prune frees cannot be known from disk usage.
+func (r *runner) classifyPnpmStores(d discovery) {
+	for _, err := range d.errs {
+		r.addErr("pnpm", err)
+	}
+	if r.opts.Home == "" {
+		return
+	}
+	root := r.pnpmStoreRoot(d.runners)
+	entries, err := r.svc.FS.ReadDir(root)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			r.addErr(root, err)
+		}
+		return
+	}
+	pins := cleanup.StorePins(d.runners, r.pins)
+	for _, e := range entries {
+		if !e.IsDir() || e.Type()&fs.ModeSymlink != 0 || !cleanup.IsStoreVersionDir(e.Name()) {
+			continue
+		}
+		path := filepath.Join(root, e.Name())
+		f := cleanup.PnpmStoreFacts{Path: path, Runners: d.runners, LastWrite: r.lastWrite(path), PinnedBy: pins[path]}
+		dec, runner := cleanup.ClassifyPnpmStore(f, r.opts.Now)
+		r.add(cleanup.KindPnpmStore, path, dec, false)
+		r.pending[len(r.pending)-1].cand.Runner = runner
+	}
+}
+
+// lastWrite is the newest mtime of entries up to two levels inside dir. The dir's own
+// mtime is ignored (it changes only when top-level entries are added); a new file in
+// files/xx updates files/xx, which is two levels in.
+func (r *runner) lastWrite(dir string) time.Time {
+	var newest time.Time
+	note := func(e fs.DirEntry) {
+		if fi, err := e.Info(); err == nil && fi.ModTime().After(newest) {
+			newest = fi.ModTime()
+		}
+	}
+	top, err := r.svc.FS.ReadDir(dir)
+	if err != nil {
+		return time.Time{}
+	}
+	for _, e := range top {
+		note(e)
+		if !e.IsDir() || e.Type()&fs.ModeSymlink != 0 {
+			continue
+		}
+		inner, err := r.svc.FS.ReadDir(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		for _, c := range inner {
+			note(c)
+		}
+	}
+	return newest
 }
 
 func (r *runner) add(kind cleanup.Kind, path string, d cleanup.Decision, measure bool) {
@@ -738,9 +845,7 @@ func (r *runner) sizeRequests(caches []cleanup.CacheSpec) ([]SizeRequest, []stri
 		keys = append(keys, sizeKey(cleanup.KindNodeModules, nm.path))
 	}
 	for _, c := range caches {
-		if !c.SizeUnknown {
-			keys = append(keys, sizeKey(cleanup.KindCache, c.Path))
-		}
+		keys = append(keys, sizeKey(cleanup.KindCache, c.Path))
 	}
 	reqs := make([]SizeRequest, len(keys))
 	for i, k := range keys {
