@@ -1,4 +1,4 @@
-// Package procs lists running processes' working directories using lsof.
+// Package procs lists running processes' working directories and executables using lsof.
 package procs
 
 import (
@@ -20,11 +20,12 @@ type Lister struct {
 // New returns a Lister backed by the real lsof binary.
 func New() Lister {
 	return Lister{Run: func() ([]byte, error) {
-		return exec.Command("lsof", "-a", "-d", "cwd", "-Fcn", "-w").Output()
+		// One call for both: txt adds ~0.1s over cwd alone on a busy machine.
+		return exec.Command("lsof", "-a", "-d", "cwd,txt", "-Fcfn", "-w").Output()
 	}}
 }
 
-// List returns every visible process with its cwd.
+// List returns every visible process with its cwd and executable.
 func (l Lister) List() ([]cleanup.Process, error) {
 	out, err := l.Run()
 	// lsof exits non-zero when some processes cannot be inspected; partial output is still valid.
@@ -34,11 +35,18 @@ func (l Lister) List() ([]cleanup.Process, error) {
 	return Parse(out), nil
 }
 
-// Parse reads `lsof -F` output: one field per line, prefixed by its identifier.
+// Parse reads `lsof -F` output: one field per line, prefixed by its identifier. A
+// name after an "fcwd" field (or with no fd field) is the cwd; the first name after
+// "ftxt" is the executable. Processes with neither are dropped.
 func Parse(out []byte) []cleanup.Process {
 	var procs []cleanup.Process
 	var cur cleanup.Process
-	valid := false
+	valid, fd := false, ""
+	flush := func() {
+		if valid && (cur.Cwd != "" || cur.Exe != "") {
+			procs = append(procs, cur)
+		}
+	}
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -49,17 +57,25 @@ func Parse(out []byte) []cleanup.Process {
 		val := line[1:]
 		switch line[0] {
 		case 'p':
+			flush()
 			pid, err := strconv.Atoi(val)
-			valid = err == nil
+			valid, fd = err == nil, ""
 			cur = cleanup.Process{PID: pid}
 		case 'c':
 			cur.Command = val
+		case 'f':
+			fd = val
 		case 'n':
-			if valid {
+			switch fd {
+			case "", "cwd":
 				cur.Cwd = val
-				procs = append(procs, cur)
+			case "txt":
+				if cur.Exe == "" {
+					cur.Exe = val
+				}
 			}
 		}
 	}
+	flush()
 	return procs
 }

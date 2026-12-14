@@ -313,3 +313,43 @@ func TestPrunePnpmStoreFailures(t *testing.T) {
 		t.Fatalf("failure must carry pnpm's message: %v", err)
 	}
 }
+
+func TestUninstallNodeRunsNvmUninstall(t *testing.T) {
+	nvm := t.TempDir()
+	testgit.WriteFile(t, filepath.Join(nvm, "nvm.sh"), "# nvm")
+	r := &fakeRunner{}
+	base := append(baseEnv(), "NVM_DIR=/somewhere/else")
+	if err := (Executor{Runner: r, BaseEnv: base}).UninstallNode(nvm, "v20.19.4"); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != 1 {
+		t.Fatalf("calls = %+v", r.calls)
+	}
+	c := r.calls[0]
+	want := []string{"bash", "-c", `. "$NVM_DIR/nvm.sh" && nvm uninstall "$1"`, "_", "v20.19.4"}
+	if got := append([]string{c.Name}, c.Args...); !slices.Equal(got, want) {
+		t.Fatalf("argv = %q, want %q", got, want)
+	}
+	if !slices.Contains(c.Env, "NVM_DIR="+nvm) || slices.Contains(c.Env, "NVM_DIR=/somewhere/else") || !slices.Contains(c.Env, "PATH=/bin") {
+		t.Fatalf("env = %q", c.Env)
+	}
+}
+
+func TestUninstallNodeWithoutNvm(t *testing.T) {
+	r := &fakeRunner{}
+	err := (Executor{Runner: r}).UninstallNode(t.TempDir(), "v20.19.4")
+	if !errors.Is(err, apply.ErrNvmMissing) || len(r.calls) != 0 {
+		t.Fatalf("err = %v, calls %v", err, r.calls)
+	}
+}
+
+func TestUninstallNodeRefusesBadVersions(t *testing.T) {
+	nvm := t.TempDir()
+	testgit.WriteFile(t, filepath.Join(nvm, "nvm.sh"), "# nvm")
+	for _, v := range []string{"node", "--lts", "v20", "../v20.19.4", "v20.19.4; rm -rf /"} {
+		r := &fakeRunner{}
+		if err := (Executor{Runner: r}).UninstallNode(nvm, v); err == nil || len(r.calls) != 0 {
+			t.Errorf("%q: err = %v, calls %v", v, err, r.calls)
+		}
+	}
+}

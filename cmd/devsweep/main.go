@@ -4,11 +4,13 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/isaacismaelx14/devsweep/internal/adapters/cli"
 	"github.com/isaacismaelx14/devsweep/internal/adapters/fsys"
 	"github.com/isaacismaelx14/devsweep/internal/adapters/gitrepo"
+	"github.com/isaacismaelx14/devsweep/internal/adapters/nodeenv"
 	"github.com/isaacismaelx14/devsweep/internal/adapters/pnpmrun"
 	"github.com/isaacismaelx14/devsweep/internal/adapters/procs"
 	"github.com/isaacismaelx14/devsweep/internal/adapters/reclaim"
@@ -27,6 +29,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "devsweep:", err)
 		os.Exit(cli.ExitUsage)
 	}
+	nvmDir := os.Getenv("NVM_DIR")
+	if nvmDir == "" {
+		nvmDir = filepath.Join(home, ".nvm")
+	}
 	git := gitrepo.New()
 	lister := procs.New()
 	pnpm := pnpmrun.New()
@@ -36,6 +42,7 @@ func main() {
 		Procs:    lister,
 		NewSizer: func() scan.Sizer { return fsys.NewSizer() },
 		Pnpm:     pnpm,
+		Node:     nodeenv.New(),
 	}
 	applier := apply.Service{
 		Classifier: scanner,
@@ -48,6 +55,7 @@ func main() {
 	os.Exit(cli.Run(os.Args[1:], cli.Env{
 		Home:    home,
 		Cwd:     cwd,
+		NvmDir:  nvmDir,
 		Now:     time.Now,
 		Scanner: scanner,
 		Applier: applier,

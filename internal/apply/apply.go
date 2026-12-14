@@ -20,6 +20,7 @@ import (
 var (
 	ErrToolMissing = errors.New("tool not installed")
 	ErrLocked      = errors.New("locked by a running uv process")
+	ErrNvmMissing  = errors.New("nvm not installed")
 )
 
 // Classifier re-classifies one path with the scan's rules. scan.Service satisfies it.
@@ -35,6 +36,8 @@ type Executor interface {
 	CleanCache(c cleanup.CacheSpec) error
 	// PrunePnpmStore runs `store prune` with r from home and returns pnpm's summary.
 	PrunePnpmStore(r cleanup.PnpmRunner, home string) (string, error)
+	// UninstallNode runs `nvm uninstall <version>` with NVM_DIR=nvmDir.
+	UninstallNode(nvmDir, version string) error
 }
 
 // Status is the outcome of one candidate.
@@ -86,7 +89,9 @@ type Request struct {
 	// Execute is false for a dry run.
 	Execute bool
 	Home    string
-	Now     func() time.Time
+	// NvmDir is $NVM_DIR, needed for nvm_node candidates.
+	NvmDir string
+	Now    func() time.Time
 }
 
 // Service wires the ports used by apply.
@@ -190,12 +195,12 @@ func (s Service) handle(req Request, c cleanup.Candidate) Outcome {
 		o.Reason, o.Permission = "cannot inspect path: "+err.Error(), errors.Is(err, fs.ErrPermission)
 		return o
 	}
-	if err := cleanup.CheckRemovable(target, cleanup.GuardEnv{Roots: req.Plan.Roots, Home: req.Home}); err != nil {
+	if err := cleanup.CheckRemovable(target, cleanup.GuardEnv{Roots: req.Plan.Roots, Home: req.Home, NvmDir: req.NvmDir}); err != nil {
 		o.Reason = "guard: " + err.Error()
 		return o
 	}
 
-	opts := scan.Options{Roots: req.Plan.Roots, Home: req.Home, Policy: req.Plan.Policy, Now: req.Now()}
+	opts := scan.Options{Roots: req.Plan.Roots, Home: req.Home, NvmDir: req.NvmDir, Policy: req.Plan.Policy, Now: req.Now()}
 	fresh, err := s.Classifier.Classify(opts, c.Kind, c.Path)
 	if err != nil {
 		o.Reason = "re-classification failed: " + err.Error()
@@ -214,6 +219,14 @@ func (s Service) handle(req Request, c cleanup.Candidate) Outcome {
 	if c.Kind == cleanup.KindPnpmStore {
 		return s.pruneStore(req, c, fresh, o)
 	}
+	if c.Kind == cleanup.KindNvmNode {
+		// nvm is a shell function sourced from nvm.sh; without it there is no safe way
+		// to uninstall, so even a dry run reports the skip.
+		if fi, err := s.FS.Lstat(filepath.Join(req.NvmDir, "nvm.sh")); err != nil || !fi.Mode().IsRegular() {
+			o.Reason = ErrNvmMissing.Error()
+			return o
+		}
+	}
 
 	if !req.Execute {
 		o.Status, o.FreedBytes = WouldRemove, c.Bytes
@@ -225,6 +238,8 @@ func (s Service) handle(req Request, c cleanup.Candidate) Outcome {
 			o.Reason = ErrToolMissing.Error()
 		case errors.Is(err, ErrLocked):
 			o.Reason = ErrLocked.Error()
+		case errors.Is(err, ErrNvmMissing):
+			o.Reason = ErrNvmMissing.Error()
 		default:
 			o.Status, o.Reason, o.Permission = Failed, err.Error(), errors.Is(err, fs.ErrPermission)
 		}
@@ -310,6 +325,9 @@ func (s Service) execute(c cleanup.Candidate, t cleanup.Target, home string) err
 		return s.Executor.RemoveWorktree(t.MainRepo, c.Path)
 	case cleanup.KindNodeModules:
 		return s.Executor.RemoveNodeModules(c.Path)
+	case cleanup.KindNvmNode:
+		// The guard already proved the path is $NVM_DIR/versions/node/<version>.
+		return s.Executor.UninstallNode(filepath.Dir(filepath.Dir(filepath.Dir(c.Path))), filepath.Base(c.Path))
 	case cleanup.KindCache:
 		if spec, ok := cacheSpec(c.Path, home); ok {
 			return s.Executor.CleanCache(spec)

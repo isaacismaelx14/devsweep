@@ -164,7 +164,7 @@ func TestClassifyPnpmStoreWarnsWhenOldPruneMayEmptyStore(t *testing.T) {
 }
 
 func TestPnpmStoreIsAKind(t *testing.T) {
-	if !reflect.DeepEqual(AllKinds, []Kind{KindWorktree, KindNodeModules, KindCache, KindPnpmStore}) {
+	if !reflect.DeepEqual(AllKinds, []Kind{KindWorktree, KindNodeModules, KindCache, KindPnpmStore, KindNvmNode}) {
 		t.Fatalf("AllKinds = %v", AllKinds)
 	}
 }

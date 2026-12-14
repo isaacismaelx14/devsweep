@@ -49,6 +49,7 @@ func runCLI(t *testing.T, s *fakeScanner, args ...string) (code int, stdout, std
 	code = Run(args, Env{
 		Home:    "/home/u",
 		Cwd:     "/work",
+		NvmDir:  "/home/u/.nvm",
 		Now:     func() time.Time { return fixedNow },
 		Scanner: s,
 		Stdout:  &out,
@@ -294,5 +295,13 @@ func TestScanProfileWritesCPUProfile(t *testing.T) {
 	}
 	if code, _, _ := runCLI(t, &fakeScanner{plan: samplePlan()}, "scan", "--profile", "/nonexistent/dir/cpu.pprof"); code != ExitUsage {
 		t.Errorf("unwritable profile path: exit %d", code)
+	}
+}
+
+func TestScanPassesNvmDir(t *testing.T) {
+	s := &fakeScanner{plan: samplePlan()}
+	runCLI(t, s, "scan", "--json")
+	if s.got.NvmDir != "/home/u/.nvm" {
+		t.Fatalf("NvmDir = %q", s.got.NvmDir)
 	}
 }

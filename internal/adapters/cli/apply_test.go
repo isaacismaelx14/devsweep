@@ -47,7 +47,7 @@ func runApplyCLI(t *testing.T, a *fakeApplier, args ...string) (int, string, str
 	t.Helper()
 	var out, errOut bytes.Buffer
 	code := Run(append([]string{"apply"}, args...), Env{
-		Home: "/home/u", Cwd: "/work", Now: func() time.Time { return fixedNow },
+		Home: "/home/u", Cwd: "/work", NvmDir: "/home/u/.nvm", Now: func() time.Time { return fixedNow },
 		Scanner: &fakeScanner{}, Applier: a, Stdout: &out, Stderr: &errOut,
 	})
 	return code, out.String(), errOut.String()
@@ -193,5 +193,13 @@ func TestApplyExitCodes(t *testing.T) {
 				t.Fatalf("exit = %d, want %d", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestApplyPassesNvmDir(t *testing.T) {
+	a := &fakeApplier{}
+	runApplyCLI(t, a, "--plan", writePlan(t, samplePlan()), "aaaa")
+	if a.got == nil || a.got.NvmDir != "/home/u/.nvm" {
+		t.Fatalf("request = %+v", a.got)
 	}
 }

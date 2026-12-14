@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/isaacismaelx14/devsweep/internal/scan"
 )
@@ -240,5 +241,18 @@ func TestOSReadFileReadsOnlyRegularFiles(t *testing.T) {
 	}
 	if _, err := (OS{}).ReadFile(dir); err == nil {
 		t.Fatal("ReadFile must refuse directories")
+	}
+}
+
+func TestOSAccessTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "node")
+	write(t, path, 1)
+	when := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(path, when, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := (OS{}).AccessTime(path)
+	if err != nil || !got.Equal(when) {
+		t.Fatalf("atime = %v, %v; want %v", got, err, when)
 	}
 }

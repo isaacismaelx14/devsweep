@@ -523,7 +523,7 @@ func TestPlanRecordsPhaseTimings(t *testing.T) {
 	for _, ph := range p.Timings {
 		names = append(names, ph.Name)
 	}
-	want := "walk,lsof,git,pnpm,sizing"
+	want := "walk,lsof,git,pnpm,nvm,sizing"
 	if strings.Join(names, ",") != want {
 		t.Fatalf("phases = %v, want %s", names, want)
 	}
@@ -744,4 +744,156 @@ func TestPnpmStoreRecencyIgnoresTheStoreRootMtime(t *testing.T) {
 		t.Fatalf("reason = %q", c.Reason)
 	}
 	evidence(t, c, "last write "+time.Now().Format("2006-01-02"))
+}
+
+type fakeNode struct{ path string }
+
+func (f fakeNode) ActiveNode() (string, error) { return f.path, nil }
+
+// nvmWorld is an nvm install tree where each version is kept for one reason, plus one
+// unused version.
+type nvmWorld struct {
+	root, home, nvm string
+	opts            scan.Options
+	svc             scan.Service
+}
+
+func (w nvmWorld) ver(v string) string { return filepath.Join(w.nvm, "versions", "node", v) }
+
+func newNvmWorld(t *testing.T) nvmWorld {
+	t.Helper()
+	w := nvmWorld{root: testgit.TempDir(t), home: testgit.TempDir(t)}
+	w.nvm = filepath.Join(w.home, ".nvm")
+	for _, v := range []string{"v18.20.8", "v20.19.4", "v21.7.3", "v22.13.1", "v23.0.0", "v24.14.1", "v24.22.1", "v25.8.0"} {
+		testgit.WriteFile(t, filepath.Join(w.ver(v), "bin", "node"), strings.Repeat("n", 40_000))
+		testgit.WriteFile(t, filepath.Join(w.ver(v), "lib", "node_modules", "npm", "package.json"), "{}")
+		testgit.WriteFile(t, filepath.Join(w.ver(v), "lib", "node_modules", "corepack", "package.json"), "{}")
+	}
+	testgit.WriteFile(t, filepath.Join(w.ver("v18.20.8"), "lib", "node_modules", "eas-cli", "package.json"), "{}")
+	testgit.WriteFile(t, filepath.Join(w.ver("v18.20.8"), "lib", "node_modules", "@scope", "tool", "package.json"), "{}")
+	testgit.WriteFile(t, filepath.Join(w.ver("v18.20.8"), "lib", "node_modules", ".package-lock.json"), "{}")
+	testgit.WriteFile(t, filepath.Join(w.nvm, "versions", "node", "README"), "not a version")
+	testgit.WriteFile(t, filepath.Join(w.nvm, "nvm.sh"), "# nvm")
+	testgit.WriteFile(t, filepath.Join(w.nvm, "alias", "default"), "24\n")
+	testgit.WriteFile(t, filepath.Join(w.nvm, "alias", "lts", "*"), "lts/jod")
+	testgit.WriteFile(t, filepath.Join(w.nvm, "alias", "lts", "jod"), "v22.99.0")
+
+	pinRepo(t, filepath.Join(w.root, "a"), "pnpm@10.0.0")
+	testgit.WriteFile(t, filepath.Join(w.root, "a", ".nvmrc"), "24.14\n")
+	testgit.WriteFile(t, filepath.Join(w.root, "a", "package.json"), `{"engines":{"node":">=18 <21"}}`)
+	testgit.WriteFile(t, filepath.Join(w.root, "plain", "sub", ".node-version"), "v22\n")
+	testgit.WriteFile(t, filepath.Join(w.root, "missing", ".nvmrc"), "24.22.2")
+	testgit.WriteFile(t, filepath.Join(w.root, "empty", ".nvmrc"), "\n")
+	testgit.WriteFile(t, filepath.Join(w.home, "Library", "LaunchAgents", "watchman.plist"),
+		"<string>"+w.ver("v20.19.4")+"/bin/node</string>")
+	testgit.WriteFile(t, filepath.Join(w.home, ".zshrc"), "# "+w.ver("v18.20.80")+"/bin\n")
+	store := filepath.Join(w.home, "Library", "pnpm", "store", "v10")
+	testgit.WriteFile(t, filepath.Join(store, "files", "00", "f"), "f")
+
+	w.svc = service(fakeProcs{procs: []cleanup.Process{{PID: 9, Command: "node", Cwd: "/", Exe: filepath.Join(w.ver("v23.0.0"), "bin", "node")}}})
+	w.svc.Pnpm = fakePnpm{runners: []cleanup.PnpmRunner{{Exec: filepath.Join(w.ver("v21.7.3"), "bin", "pnpm"), Version: "10.0.0", Active: true, StorePath: store}}}
+	w.svc.Node = fakeNode{path: filepath.Join(w.ver("v25.8.0"), "bin", "node")}
+	w.opts = scan.Options{
+		Roots: []string{w.root}, Home: w.home, NvmDir: w.nvm, Policy: cleanup.DefaultPolicy(), Now: time.Now(),
+		NodeRefFiles: []string{filepath.Join(w.home, ".zshrc"), filepath.Join(w.home, ".bashrc")},
+		NodeRefDirs:  []string{filepath.Join(w.home, "Library", "LaunchAgents")},
+	}
+	return w
+}
+
+func TestNvmNodeVersionsAreKeptForEachReason(t *testing.T) {
+	w := newNvmWorld(t)
+	p := w.svc.Run(w.opts)
+	keeps := map[string]string{
+		"v20.19.4": "referenced by " + filepath.Join(w.home, "Library", "LaunchAgents", "watchman.plist"),
+		"v21.7.3":  "hosts the pnpm runner devsweep uses for " + filepath.Join(w.home, "Library", "pnpm", "store", "v10"),
+		"v22.13.1": "pinned by 1 files: " + filepath.Join(w.root, "plain", "sub", ".node-version"),
+		"v23.0.0":  "running: pid 9 (node)",
+		"v24.14.1": "pinned by 1 files: " + filepath.Join(w.root, "a", ".nvmrc"),
+		"v24.22.1": "target of the nvm default alias (24)",
+		"v25.8.0":  "active: the node on PATH",
+	}
+	for v, ev := range keeps {
+		c := find(t, p, cleanup.KindNvmNode, w.ver(v))
+		if c.Verdict != cleanup.Keep {
+			t.Errorf("%s = %s (%s)", v, c.Verdict, c.Reason)
+		}
+		evidence(t, c, ev)
+	}
+	safe := find(t, p, cleanup.KindNvmNode, w.ver("v18.20.8"))
+	if safe.Verdict != cleanup.Safe || safe.Bytes < 40_000 {
+		t.Fatalf("v18.20.8 = %s %d bytes: %v", safe.Verdict, safe.Bytes, safe.Evidence)
+	}
+	evidence(t, safe, "global packages that disappear with it: @scope/tool, eas-cli")
+	evidence(t, safe, "satisfies engines.node of 1 of 1 checkouts")
+	evidence(t, safe, "weak signal")
+	evidence(t, safe, "resolve to no installed version: "+filepath.Join(w.root, "missing", ".nvmrc")+" (24.22.2)")
+	evidence(t, safe, "empty pin file: "+filepath.Join(w.root, "empty", ".nvmrc"))
+	absent(t, p, filepath.Join(w.nvm, "versions", "node", "README"))
+	if p.Totals.ByKind[cleanup.KindNvmNode] != safe.Bytes {
+		t.Fatalf("nvm total %d, want only the safe version's %d", p.Totals.ByKind[cleanup.KindNvmNode], safe.Bytes)
+	}
+
+	for _, c := range p.Candidates {
+		if c.Kind != cleanup.KindNvmNode {
+			continue
+		}
+		fresh, err := w.svc.Classify(w.opts, cleanup.KindNvmNode, c.Path)
+		// Classify never measures, so size evidence is absent; everything else must agree.
+		if err != nil || fresh.Verdict != c.Verdict || fresh.Reason != c.Reason || !reflect.DeepEqual(fresh.Evidence, c.Evidence[:len(fresh.Evidence)]) {
+			t.Fatalf("Classify(%s) = %+v, %v; scan said %+v", c.Path, fresh, err, c)
+		}
+	}
+	if _, err := w.svc.Classify(w.opts, cleanup.KindNvmNode, filepath.Join(w.nvm, "versions", "node", "README")); err == nil {
+		t.Fatal("README is not a version")
+	}
+}
+
+func TestNvmDefaultAliasUnresolvableIsNoted(t *testing.T) {
+	w := newNvmWorld(t)
+	testgit.WriteFile(t, filepath.Join(w.nvm, "alias", "default"), ".")
+	c := find(t, w.svc.Run(w.opts), cleanup.KindNvmNode, w.ver("v24.22.1"))
+	if c.Verdict != cleanup.Safe {
+		t.Fatalf("without a resolvable default, v24.22.1 is unused: %s %v", c.Verdict, c.Evidence)
+	}
+	evidence(t, c, `default alias "." does not resolve to an installed version`)
+}
+
+func TestNvmDefaultAliasFollowsLtsAliases(t *testing.T) {
+	w := newNvmWorld(t)
+	testgit.WriteFile(t, filepath.Join(w.nvm, "alias", "lts", "jod"), "v22.13.1")
+	testgit.WriteFile(t, filepath.Join(w.nvm, "alias", "default"), "lts/*")
+	evidence(t, find(t, w.svc.Run(w.opts), cleanup.KindNvmNode, w.ver("v22.13.1")), "target of the nvm default alias (lts/*)")
+}
+
+func TestNvmUnknownProcessesNeedReview(t *testing.T) {
+	w := newNvmWorld(t)
+	w.svc.Procs = fakeProcs{err: errors.New("lsof missing")}
+	if c := find(t, w.svc.Run(w.opts), cleanup.KindNvmNode, w.ver("v18.20.8")); c.Verdict != cleanup.NeedsReview {
+		t.Fatalf("v18.20.8 = %s", c.Verdict)
+	}
+}
+
+func TestNvmUnreadableReferenceFileIsAnError(t *testing.T) {
+	w := newNvmWorld(t)
+	locked := filepath.Join(w.home, ".bashrc")
+	testgit.WriteFile(t, locked, w.ver("v18.20.8"))
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o644) })
+	p := w.svc.Run(w.opts)
+	if !p.HasPermissionErrors() {
+		t.Fatalf("unreadable reference file must be reported: %+v", p.Errors)
+	}
+}
+
+func TestNoNvmDirMeansNoNvmCandidates(t *testing.T) {
+	w := newNvmWorld(t)
+	w.opts.NvmDir = filepath.Join(w.home, "nope")
+	for _, c := range w.svc.Run(w.opts).Candidates {
+		if c.Kind == cleanup.KindNvmNode {
+			t.Fatalf("unexpected %+v", c)
+		}
+	}
 }

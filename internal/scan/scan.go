@@ -45,6 +45,11 @@ type Options struct {
 	Now    time.Time
 	// Jobs bounds concurrent I/O work (git status, sizing). 0 means automatic.
 	Jobs int
+	// NvmDir is $NVM_DIR. Empty disables nvm_node candidates.
+	NvmDir string
+	// NodeRefFiles and NodeRefDirs are searched for mentions of Node install paths;
+	// nil means cleanup.NodeReferenceFiles(Home).
+	NodeRefFiles, NodeRefDirs []string
 }
 
 // PhaseTiming is the wall time spent in one phase of a scan (diagnostics only).
@@ -84,6 +89,8 @@ type Service struct {
 	NewSizer func() Sizer
 	// Pnpm discovers pnpm runners; nil means none are known.
 	Pnpm PnpmRunners
+	// Node finds the node on PATH; nil means unknown.
+	Node NodeLocator
 }
 
 func newRunner(s Service, o Options) *runner {
@@ -162,6 +169,14 @@ func (s Service) Classify(o Options, kind cleanup.Kind, path string) (cleanup.Ca
 			r.absorb(r.walkDir(root, nil))
 		}
 		r.classifyPnpmStores(<-r.discoverPnpm())
+	case cleanup.KindNvmNode:
+		r.nvms = r.listNvmVersions()
+		for _, root := range r.resolveRoots() {
+			r.absorb(r.walkDir(root, nil))
+		}
+		r.listProcesses()
+		r.classifyPnpmStores(<-r.discoverPnpm())
+		r.classifyNvmNodes()
 	default:
 		return cleanup.Candidate{}, fmt.Errorf("unknown kind %q", kind)
 	}
@@ -215,6 +230,7 @@ func (s Service) Run(o Options) Plan {
 	var caches []cleanup.CacheSpec
 	r.phase("walk", func() {
 		caches = r.existingCaches()
+		r.nvms = r.listNvmVersions()
 		for _, root := range r.resolveRoots() {
 			r.absorb(r.walkDir(root, nil))
 		}
@@ -233,6 +249,7 @@ func (s Service) Run(o Options) Plan {
 		r.classifyCaches(caches)
 	})
 	r.phase("pnpm", func() { r.classifyPnpmStores(<-discovered) })
+	r.phase("nvm", r.classifyNvmNodes)
 	r.phase("sizing", func() { r.attribute(<-collected, keys) })
 
 	cands := make([]cleanup.Candidate, 0, len(r.pending))
@@ -294,6 +311,9 @@ type runner struct {
 	worktrees []*worktree
 	nms       []*nodeModules
 	pins      []int
+	nodePins  []nodePin
+	engines   []string
+	nvms      []string
 	pending   []*pending
 
 	procs      []cleanup.Process
@@ -403,11 +423,18 @@ type found struct {
 	worktrees []*worktree
 	nms       []*nodeModules
 	pins      []int
+	nodePins  []nodePin
+	engines   []string
 	errs      []ScanError
 }
 
+// nodePin is a .nvmrc or .node-version file and the spec it contains.
+type nodePin struct{ file, spec string }
+
 func (f *found) merge(o *found) {
 	f.pins = append(f.pins, o.pins...)
+	f.nodePins = append(f.nodePins, o.nodePins...)
+	f.engines = append(f.engines, o.engines...)
 	f.mains = append(f.mains, o.mains...)
 	f.worktrees = append(f.worktrees, o.worktrees...)
 	f.nms = append(f.nms, o.nms...)
@@ -416,6 +443,8 @@ func (f *found) merge(o *found) {
 
 func (r *runner) absorb(f *found) {
 	r.pins = append(r.pins, f.pins...)
+	r.nodePins = append(r.nodePins, f.nodePins...)
+	r.engines = append(r.engines, f.engines...)
 	r.mains = append(r.mains, f.mains...)
 	r.worktrees = append(r.worktrees, f.worktrees...)
 	r.nms = append(r.nms, f.nms...)
@@ -432,6 +461,16 @@ func (r *runner) walkDir(dir string, own *owner) *found {
 	if err != nil {
 		res.errs = append(res.errs, scanErr(dir, err))
 		return res
+	}
+	for _, e := range entries {
+		if (e.Name() == ".nvmrc" || e.Name() == ".node-version") && e.Type().IsRegular() {
+			file := filepath.Join(dir, e.Name())
+			if b, err := r.svc.FS.ReadFile(file); err == nil {
+				res.nodePins = append(res.nodePins, nodePin{file: file, spec: string(b)})
+			} else {
+				res.errs = append(res.errs, scanErr(file, err))
+			}
+		}
 	}
 	for _, e := range entries {
 		if e.Name() == ".git" {
@@ -472,8 +511,12 @@ func (r *runner) walkDir(dir string, own *owner) *found {
 // everything below dir. It has no other side effects, so walks can run concurrently.
 func (r *runner) detectRepo(dir string, gitEntry fs.DirEntry, own *owner, res *found) *owner {
 	if gitEntry.IsDir() || gitEntry.Type().IsRegular() {
-		if major, ok := r.pnpmPin(dir); ok {
+		pm, engines := r.readPackageJSON(dir)
+		if major, ok := cleanup.PnpmMajor(pm); ok {
 			res.pins = append(res.pins, major)
+		}
+		if engines != "" {
+			res.engines = append(res.engines, engines)
 		}
 	}
 	if gitEntry.IsDir() {
@@ -718,19 +761,22 @@ func (r *runner) classifyCaches(caches []cleanup.CacheSpec) {
 	}
 }
 
-// pnpmPin reads the pnpm major pinned by a repo's package.json packageManager field.
-func (r *runner) pnpmPin(dir string) (int, bool) {
+// readPackageJSON reads a checkout's packageManager and engines.node fields.
+func (r *runner) readPackageJSON(dir string) (packageManager, engines string) {
 	b, err := r.svc.FS.ReadFile(filepath.Join(dir, "package.json"))
 	if err != nil {
-		return 0, false
+		return "", ""
 	}
 	var pkg struct {
 		PackageManager string `json:"packageManager"`
+		Engines        struct {
+			Node string `json:"node"`
+		} `json:"engines"`
 	}
 	if json.Unmarshal(b, &pkg) != nil {
-		return 0, false
+		return "", ""
 	}
-	return cleanup.PnpmMajor(pkg.PackageManager)
+	return pkg.PackageManager, pkg.Engines.Node
 }
 
 type discovery struct {
@@ -846,6 +892,9 @@ func (r *runner) sizeRequests(caches []cleanup.CacheSpec) ([]SizeRequest, []stri
 	}
 	for _, c := range caches {
 		keys = append(keys, sizeKey(cleanup.KindCache, c.Path))
+	}
+	for _, v := range r.nvms {
+		keys = append(keys, sizeKey(cleanup.KindNvmNode, r.nvmVersionPath(v)))
 	}
 	reqs := make([]SizeRequest, len(keys))
 	for i, k := range keys {

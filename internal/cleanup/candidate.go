@@ -21,10 +21,11 @@ const (
 	KindNodeModules Kind = "node_modules"
 	KindCache       Kind = "cache"
 	KindPnpmStore   Kind = "pnpm_store"
+	KindNvmNode     Kind = "nvm_node"
 )
 
 // AllKinds lists every kind in a stable order.
-var AllKinds = []Kind{KindWorktree, KindNodeModules, KindCache, KindPnpmStore}
+var AllKinds = []Kind{KindWorktree, KindNodeModules, KindCache, KindPnpmStore, KindNvmNode}
 
 // Verdict is the classifier's decision for a candidate.
 type Verdict string
@@ -67,6 +68,8 @@ type Process struct {
 	PID     int
 	Command string
 	Cwd     string
+	// Exe is the executable's path, when known.
+	Exe string
 }
 
 // ProcessesInside returns the processes whose cwd is dir or a descendant of it.

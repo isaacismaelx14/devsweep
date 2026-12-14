@@ -92,6 +92,28 @@ func (e Executor) PrunePnpmStore(r cleanup.PnpmRunner, home string) (string, err
 	return strings.Join(lines, "; "), nil
 }
 
+// nvmUninstall sources nvm (a shell function, not a binary) and passes the version
+// as a positional argument, never interpolated into the script.
+const nvmUninstall = `. "$NVM_DIR/nvm.sh" && nvm uninstall "$1"`
+
+// UninstallNode removes one nvm-installed Node version with nvm itself.
+func (e Executor) UninstallNode(nvmDir, version string) error {
+	if !cleanup.IsNvmVersionDir(version) {
+		return fmt.Errorf("refusing to uninstall %q: not an exact nvm version", version)
+	}
+	if fi, err := os.Lstat(filepath.Join(nvmDir, "nvm.sh")); err != nil || !fi.Mode().IsRegular() {
+		return apply.ErrNvmMissing
+	}
+	env := make([]string, 0, len(e.BaseEnv)+1)
+	for _, kv := range e.BaseEnv {
+		if !strings.HasPrefix(kv, "NVM_DIR=") {
+			env = append(env, kv)
+		}
+	}
+	_, err := e.run("bash", []string{"-c", nvmUninstall, "_", version}, append(env, "NVM_DIR="+nvmDir))
+	return err
+}
+
 // run returns combined stdout+stderr so callers can inspect tool messages.
 func (e Executor) run(name string, args, env []string) (string, error) {
 	return e.runIn("", name, args, env)

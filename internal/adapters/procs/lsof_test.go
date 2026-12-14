@@ -9,6 +9,25 @@ import (
 	"github.com/isaacismaelx14/devsweep/internal/cleanup"
 )
 
+func TestParseReadsCwdAndExecutable(t *testing.T) {
+	out := "p101\ncnode\nfcwd\nn/Users/u/dev/app\nftxt\nn/Users/u/.nvm/versions/node/v25.8.0/bin/node\nftxt\nn/usr/lib/dyld\n" +
+		"p202\nczsh\nftxt\nn/bin/zsh\n" + // no cwd visible: still listed with its executable
+		"p303\ncls\nfcwd\n"
+	got := Parse([]byte(out))
+	want := []cleanup.Process{
+		{PID: 101, Command: "node", Cwd: "/Users/u/dev/app", Exe: "/Users/u/.nvm/versions/node/v25.8.0/bin/node"},
+		{PID: 202, Command: "zsh", Exe: "/bin/zsh"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("process %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
 func TestParse(t *testing.T) {
 	out := "p101\ncnode\nfcwd\nn/Users/u/dev/app\n" +
 		"p202\nczsh\nfcwd\nn/Users/u/dev/with space/x\n" +
@@ -63,6 +82,11 @@ func TestRealLsofSeesOwnProcess(t *testing.T) {
 		if p.PID == os.Getpid() {
 			if p.Cwd != cwd {
 				t.Fatalf("own cwd = %q, want %q", p.Cwd, cwd)
+			}
+			exe, _ := os.Executable()
+			exe, _ = filepath.EvalSymlinks(exe)
+			if p.Exe != exe {
+				t.Fatalf("own executable = %q, want %q", p.Exe, exe)
 			}
 			return
 		}

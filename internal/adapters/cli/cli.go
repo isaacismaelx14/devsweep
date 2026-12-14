@@ -35,8 +35,10 @@ type Scanner interface {
 
 // Env carries everything the CLI needs from the outside world.
 type Env struct {
-	Home    string
-	Cwd     string
+	Home string
+	Cwd  string
+	// NvmDir is $NVM_DIR (default ~/.nvm).
+	NvmDir  string
 	Now     func() time.Time
 	Scanner Scanner
 	Applier Applier
@@ -146,7 +148,7 @@ func runScan(args []string, env Env) int {
 
 	policy := cleanup.DefaultPolicy()
 	policy.MinIdle = time.Duration(*minIdle) * cleanup.Day
-	plan := env.Scanner.Run(scan.Options{Roots: resolved, Home: env.Home, Policy: policy, Now: env.Now(), Jobs: *jobs})
+	plan := env.Scanner.Run(scan.Options{Roots: resolved, Home: env.Home, NvmDir: env.NvmDir, Policy: policy, Now: env.Now(), Jobs: *jobs})
 	if *timings {
 		writeTimings(env.Stderr, plan.Timings)
 	}

@@ -69,6 +69,7 @@ When several conditions hold, the highest code wins: 4, then 3, then 2.
    | worktree | `git -C <main repo> worktree remove <path>`, **without `--force`**. Git itself refuses dirty or locked worktrees, and the branch is kept. devsweep never runs `rm -rf` on a worktree. |
    | node_modules | The tree is removed. Symlinks inside it are removed, not followed. |
    | pnpm_store | `<runner> store prune`, run from the home directory with the pnpm that owns this store version. Right before acting, devsweep asks that runner for `store path` again; if it no longer prints this exact directory, or the runner is gone, the store is skipped (exit 2). Corepack runners get `COREPACK_ENABLE_NETWORK=0` and `COREPACK_ENABLE_DOWNLOAD_PROMPT=0`. The event reason carries pnpm's output summary. `freed_bytes` stays 0 because what a prune frees is unknown. A dry run performs the same check and reports the exact command. |
+   | nvm_node | `bash -c '. "$NVM_DIR/nvm.sh" && nvm uninstall "$1"' _ <version>` with `NVM_DIR` set. The version is a positional argument, never put into the script. If `$NVM_DIR/nvm.sh` is missing, the version is skipped with "nvm not installed", in dry runs too. The guard requires a direct child of `$NVM_DIR/versions/node` that is not a symlink and is named `vX.Y.Z`. |
    | `~/.npm/_cacache` | `npm cache clean --force` |
    | `~/.cache/uv` | `uv cache prune`, **without `--force`**. If a `uv` or `uvx` process is running (from `lsof`), the cache is skipped at once with "locked by a running uv process", in dry runs too. Otherwise prune runs with `UV_LOCK_TIMEOUT=5`, and a lock or timeout reported by uv is skipped with the same reason. |
    | Homebrew | `brew cleanup -s --prune=all` with `HOMEBREW_NO_AUTOREMOVE=1`, so formulae are never autoremoved. Note that this also prunes old formula versions. |
@@ -131,7 +132,7 @@ The future menu-bar app relies on this document, so treat it as a public contrac
 | Field | Notes |
 |---|---|
 | `id` | First 16 hex characters of `sha256(kind + "\0" + absolute path)`. The same path always gets the same ID, so a future `apply <ids>` can reference it. |
-| `kind` | `worktree`, `node_modules`, `cache` or `pnpm_store`. |
+| `kind` | `worktree`, `node_modules`, `cache`, `pnpm_store` or `nvm_node`. |
 | `runner` | Only on a safe `pnpm_store`: the pnpm that would prune it (`exec`, `version`, `corepack`, `active`, `store_path`). Omitted otherwise. |
 | `verdict` | `safe`, `keep` or `needs_review`. |
 | `bytes` | Unique allocated bytes (see rule 6). A candidate excludes nested candidates, so no byte is counted twice. |
@@ -164,7 +165,7 @@ The future menu-bar app relies on this document, so treat it as a public contrac
 
    Linked worktrees found inside a repo, such as `.claude/worktrees/*`, are classified on their own. Their `node_modules` belong to them.
 6. **Size accounting** counts each `(device, inode)` pair once across the whole scan and sums `st_blocks * 512`. Non-safe candidates are measured first, so blocks they share with safe candidates through hardlinks never count as reclaimable. The evidence notes hardlinked files and that APFS clones can make the space actually freed lower.
-7. **In-use detection** parses `lsof -a -d cwd -Fcn`. If lsof fails, nothing can be `safe` (it becomes `needs_review`), and the failure is listed in `errors`.
+7. **In-use detection** parses `lsof -a -d cwd,txt -Fcfn`: each process's cwd and its executable (the first `txt` entry). If lsof fails, nothing can be `safe` (it becomes `needs_review`), and the failure is listed in `errors`.
 8. **Tool caches** are always `safe` and reported only if they exist:
    - `~/.npm/_cacache`
    - `~/.bun/install/cache`
@@ -182,10 +183,22 @@ The future menu-bar app relies on this document, so treat it as a public contrac
    - **keep** otherwise: no matching pnpm is installed, and the store is pinned, was written recently, or its last write is unknown.
    - **Last write** is the newest mtime of the entries up to two levels inside the store (for example `files/ab` or `index`). The store's own mtime is ignored: it only changes when top-level entries are added.
    - **Pinned by** counts checkouts (main repos and linked worktrees) whose `package.json` `packageManager` is `pnpm@<major>...`, where some discovered runner of that major reports this store.
-10. **Walking.** devsweep:
+10. **nvm Node versions** (`nvm_node`): one candidate per `$NVM_DIR/versions/node/vX.Y.Z`. `NVM_DIR` defaults to `~/.nvm`. Bytes are measured like any other candidate. A version is `keep` if any of the following holds, and each reason is listed in the evidence:
+    - It is the active node: the node on `PATH`, symlinks resolved, lives inside it.
+    - It is the target of the `default` alias. nvm semantics apply: an exact version; `node`/`stable` means the highest installed; `lts/*` and `lts/<name>` follow the alias files; a partial version like `24` means the highest installed match. A default that resolves to nothing is noted in the evidence and ignored.
+    - A `.nvmrc` or `.node-version` file anywhere the walk visits resolves to it with the same semantics. Pins to versions that are not installed resolve to nothing and are listed in the evidence.
+    - A running process executes from inside it.
+    - Its path appears in one of these files: `~/Library/LaunchAgents/*`, `/Library/LaunchAgents/*`, `/Library/LaunchDaemons/*`, `~/.zshrc`, `~/.zprofile`, `~/.bashrc`, `~/.profile`, `~/.claude.json`, or Claude Desktop's `claude_desktop_config.json`. Unreadable files go to `errors`.
+    - It hosts the pnpm runner devsweep chose for a `pnpm_store` candidate. Removing it would leave that store without a runner.
+
+    If lsof failed, a version with no keep reason is `needs_review`. Otherwise it is `safe`. Every version's evidence also lists:
+    - its global packages besides npm and corepack, which disappear with it;
+    - how many checkouts' `engines.node` ranges it satisfies (informational);
+    - `bin/node`'s access time. This is a weak signal: macOS updates atime lazily, so it never makes a version safe.
+11. **Walking.** devsweep:
    - Never follows symlinks. Only the `--root` paths themselves are resolved.
    - Never descends into `node_modules` or `.git`.
-   - Skips `.Trash`, `.Trashes` and `~/Library`, except for the explicit cache paths above.
+   - Skips `.Trash`, `.Trashes`, `~/Library` and `$NVM_DIR`, except for the explicit cache paths above.
    - Records paths the OS denies in `errors` and keeps going.
 
 ## Performance
@@ -197,7 +210,7 @@ The output does not depend on `--jobs`:
 - Discovery results are merged in directory-entry order, and git facts are applied in walk order.
 - Sizing has two steps. Concurrent walkers add up blocks of files with one link and record files with several links. Then a sequential pass attributes each shared `(device, inode)` to the first candidate in priority order (non-safe first, then by path).
 
-`--timings` prints the duration of each phase (`walk`, `lsof`, `git`, `pnpm`, `sizing`). pnpm runner discovery runs in the background from the start, so the `pnpm` phase only shows what is left to wait for. Timings go to stderr. `sizing` is the time left after `git`, because the two overlap. `--profile PATH` writes a CPU profile.
+`--timings` prints the duration of each phase (`walk`, `lsof`, `git`, `pnpm`, `nvm`, `sizing`). pnpm runner discovery runs in the background from the start, so the `pnpm` phase only shows what is left to wait for. Timings go to stderr. `sizing` is the time left after `git`, because the two overlap. `--profile PATH` writes a CPU profile.
 
 ## Architecture
 
@@ -211,8 +224,9 @@ internal/scan/           use case: walks roots, orchestrates ports (ports.go), r
 internal/apply/          use case: re-verifies and reclaims plan candidates (Classifier/Executor ports)
 internal/adapters/fsys/     read-only filesystem and inode-deduplicating sizer
 internal/adapters/gitrepo/  git metadata reader and read-only git status
-internal/adapters/procs/    lsof-based process cwd lister
+internal/adapters/procs/    lsof-based lister of process cwds and executables
 internal/adapters/pnpmrun/  finds offline pnpm runners and asks each for its store path
+internal/adapters/nodeenv/  resolves the node on PATH
 internal/adapters/command/  external command port shared by adapters
 internal/adapters/reclaim/  the only code that removes anything; commands go through a Runner port
 internal/adapters/cli/      flag parsing, JSON contract, NDJSON events, human output

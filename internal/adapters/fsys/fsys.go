@@ -10,6 +10,7 @@ import (
 	"sort"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/isaacismaelx14/devsweep/internal/cleanup"
 	"github.com/isaacismaelx14/devsweep/internal/scan"
@@ -22,8 +23,21 @@ func (OS) ReadDir(dir string) ([]fs.DirEntry, error) { return os.ReadDir(dir) }
 func (OS) Lstat(path string) (fs.FileInfo, error)    { return os.Lstat(path) }
 func (OS) RealPath(path string) (string, error)      { return filepath.EvalSymlinks(path) }
 
-// maxReadFile bounds ReadFile; it is meant for small metadata files like package.json.
-const maxReadFile = 1 << 20
+// maxReadFile bounds ReadFile; it is meant for metadata and config files.
+const maxReadFile = 16 << 20
+
+// AccessTime returns path's atime (lstat: never follows a symlink at path).
+func (OS) AccessTime(path string) (time.Time, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return time.Time{}, err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return time.Time{}, &fs.PathError{Op: "atime", Path: path, Err: errors.New("no stat data")}
+	}
+	return time.Unix(st.Atimespec.Unix()), nil
+}
 
 // ReadFile reads a small regular file. O_NOFOLLOW refuses a symlink at path itself.
 func (OS) ReadFile(path string) ([]byte, error) {

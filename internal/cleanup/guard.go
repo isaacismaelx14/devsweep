@@ -27,6 +27,8 @@ type Target struct {
 type GuardEnv struct {
 	Roots []string
 	Home  string
+	// NvmDir is $NVM_DIR; nvm_node targets must be direct children of its versions/node.
+	NvmDir string
 }
 
 // CheckRemovable is the last line of defence before anything is removed. It returns
@@ -48,7 +50,7 @@ func CheckRemovable(t Target, env GuardEnv) error {
 		}
 	}
 	switch t.Kind {
-	case KindWorktree, KindNodeModules, KindCache, KindPnpmStore:
+	case KindWorktree, KindNodeModules, KindCache, KindPnpmStore, KindNvmNode:
 	default:
 		return fmt.Errorf("unknown kind %q", t.Kind)
 	}
@@ -63,6 +65,18 @@ func CheckRemovable(t Target, env GuardEnv) error {
 		return errors.New("a parent directory is a symlink")
 	}
 
+	if t.Kind == KindNvmNode {
+		if env.NvmDir == "" {
+			return errors.New("NVM_DIR unknown; cannot verify the version path")
+		}
+		if filepath.Dir(p) != filepath.Join(filepath.Clean(env.NvmDir), "versions", "node") {
+			return errors.New("not a direct child of $NVM_DIR/versions/node")
+		}
+		if !IsNvmVersionDir(filepath.Base(p)) {
+			return errors.New("basename is not an nvm version (vX.Y.Z)")
+		}
+		return nil
+	}
 	if t.Kind == KindPnpmStore {
 		// Stores live outside the scan roots; apply separately verifies that a pnpm
 		// reports this exact path as its store before pruning.

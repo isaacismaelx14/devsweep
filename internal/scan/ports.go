@@ -16,6 +16,15 @@ type FileSystem interface {
 	RealPath(path string) (string, error)
 	// ReadFile reads a small regular file and never follows a symlink at path.
 	ReadFile(path string) ([]byte, error)
+	// AccessTime returns path's atime without following a symlink at path.
+	AccessTime(path string) (time.Time, error)
+}
+
+// NodeLocator finds the node the user's shell runs.
+type NodeLocator interface {
+	// ActiveNode returns the symlink-resolved path of the node on PATH, or "" when
+	// there is none.
+	ActiveNode() (string, error)
 }
 
 // SizeRequest is one tree to measure; Exclude lists subtrees to skip.

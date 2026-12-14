@@ -63,7 +63,7 @@ func runApply(args []string, env Env) int {
 		rep = &ndjsonReporter{enc: json.NewEncoder(env.Stdout), dryRun: !*yes}
 	}
 	sum := env.Applier.Run(apply.Request{
-		Plan: plan, IDs: ids, AllSafe: *allSafe, Execute: *yes, Home: env.Home, Now: env.Now,
+		Plan: plan, IDs: ids, AllSafe: *allSafe, Execute: *yes, Home: env.Home, NvmDir: env.NvmDir, Now: env.Now,
 	}, rep)
 	return applyExitCode(sum)
 }

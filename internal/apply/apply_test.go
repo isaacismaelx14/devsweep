@@ -60,6 +60,11 @@ func (f *fakeExecutor) PrunePnpmStore(r cleanup.PnpmRunner, home string) (string
 	return "Removed 4528 files; Removed 123 packages", nil
 }
 
+func (f *fakeExecutor) UninstallNode(nvmDir, version string) error {
+	f.calls = append(f.calls, "nvm_node "+nvmDir+" "+version)
+	return f.err
+}
+
 func (f *fakeExecutor) CleanCache(c cleanup.CacheSpec) error {
 	f.calls = append(f.calls, "cache "+c.Tool+" "+c.Path)
 	return f.err
@@ -95,6 +100,7 @@ func (r *recorder) Candidate(o Outcome) { r.outcomes = append(r.outcomes, o) }
 func (r *recorder) Done(s Summary)      { r.summary = &s }
 
 type fixture struct {
+	nvmDir     string
 	root, home string
 	plan       scan.Plan
 	cls        *fakeClassifier
@@ -144,7 +150,7 @@ func (f *fixture) id(i int) string { return f.plan.Candidates[i].ID }
 func (f *fixture) run(execute bool, ids ...string) *recorder {
 	rec := &recorder{}
 	f.svc.Run(Request{
-		Plan: f.plan, IDs: ids, Execute: execute, Home: f.home,
+		Plan: f.plan, IDs: ids, Execute: execute, Home: f.home, NvmDir: f.nvmDir,
 		Now: func() time.Time { return time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC) },
 	}, rec)
 	return rec
@@ -457,6 +463,64 @@ func TestPnpmStoreSkippedWhenRunnerNoLongerOwnsIt(t *testing.T) {
 			}
 			if len(f.exec.calls) != 0 {
 				t.Fatalf("must not prune: %v", f.exec.calls)
+			}
+		})
+	}
+}
+
+func newNvmFixture(t *testing.T) (*fixture, string) {
+	f := newFixture(t)
+	f.nvmDir = filepath.Join(f.home, ".nvm")
+	version := filepath.Join(f.nvmDir, "versions", "node", "v20.19.4")
+	testgit.WriteFile(t, filepath.Join(version, "bin", "node"), "n")
+	testgit.WriteFile(t, filepath.Join(f.nvmDir, "nvm.sh"), "# nvm")
+	f.plan.Candidates = []cleanup.Candidate{cand(cleanup.KindNvmNode, version, cleanup.Safe, 4096)}
+	return f, version
+}
+
+func TestNvmNodeUninstalledWithNvm(t *testing.T) {
+	f, _ := newNvmFixture(t)
+	o := f.run(true, f.id(0)).only(t)
+	if o.Status != Removed || o.FreedBytes != 4096 {
+		t.Fatalf("outcome = %+v", o)
+	}
+	if want := "nvm_node " + f.nvmDir + " v20.19.4"; len(f.exec.calls) != 1 || f.exec.calls[0] != want {
+		t.Fatalf("calls = %v, want %q", f.exec.calls, want)
+	}
+	if f.cls.gotOpts.NvmDir != f.nvmDir {
+		t.Fatalf("re-classification must use NVM_DIR, got %q", f.cls.gotOpts.NvmDir)
+	}
+}
+
+func TestNvmNodeDryRun(t *testing.T) {
+	f, _ := newNvmFixture(t)
+	if o := f.run(false, f.id(0)).only(t); o.Status != WouldRemove || o.FreedBytes != 4096 || len(f.exec.calls) != 0 {
+		t.Fatalf("outcome = %+v, calls %v", o, f.exec.calls)
+	}
+}
+
+func TestNvmNodeSkips(t *testing.T) {
+	tests := []struct {
+		name   string
+		setup  func(f *fixture, version string)
+		reason string
+	}{
+		{"nvm.sh missing", func(f *fixture, _ string) { os.Remove(filepath.Join(f.nvmDir, "nvm.sh")) }, "nvm not installed"},
+		{"NVM_DIR unknown", func(f *fixture, _ string) { f.nvmDir = "" }, "guard"},
+		{"outside NVM_DIR", func(f *fixture, _ string) { f.nvmDir = filepath.Join(f.home, "other") }, "guard"},
+		{"no longer safe", func(f *fixture, version string) {
+			f.cls.verdicts = map[string]cleanup.Verdict{version: cleanup.Keep}
+		}, "no longer safe"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, execute := range []bool{false, true} {
+				f, version := newNvmFixture(t)
+				tt.setup(f, version)
+				o := f.run(execute, f.id(0)).only(t)
+				if o.Status != Skipped || !strings.Contains(o.Reason, tt.reason) || len(f.exec.calls) != 0 {
+					t.Fatalf("execute=%v: outcome = %+v, calls %v", execute, o, f.exec.calls)
+				}
 			}
 		})
 	}
