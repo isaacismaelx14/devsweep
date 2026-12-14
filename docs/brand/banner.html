@@ -1,0 +1,53 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1280px;height:400px;overflow:hidden;background:#07090f}
+body{font-family:-apple-system,"SF Pro Display",system-ui,sans-serif;color:#f3f5fb;position:relative;-webkit-font-smoothing:antialiased}
+.grid{position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.035) 1px,transparent 1px);background-size:64px 64px;mask-image:radial-gradient(ellipse 80% 90% at 50% 50%,#000 40%,transparent 100%)}
+.glow1{position:absolute;width:620px;height:620px;left:-120px;top:-260px;background:radial-gradient(circle,rgba(108,99,230,.38),transparent 65%)}
+.glow2{position:absolute;width:700px;height:700px;right:-160px;bottom:-380px;background:radial-gradient(circle,rgba(32,178,170,.30),transparent 65%)}
+.left{position:absolute;left:72px;top:0;bottom:0;display:flex;flex-direction:column;justify-content:center;width:680px}
+.brand{display:flex;align-items:center;gap:22px}
+.brand img{width:104px;height:104px;margin:-12px;filter:drop-shadow(0 10px 24px rgba(60,80,220,.45))}
+.brand h1{font-size:84px;font-weight:700;letter-spacing:-3px}
+.tag{margin-top:20px;font-size:24px;line-height:1.35;color:#aab1c4;font-weight:450;letter-spacing:-.2px}
+.tag b{color:#f3f5fb;font-weight:600}
+.pills{display:flex;gap:10px;margin-top:30px}
+.pill{font:500 14px ui-monospace,"SF Mono",monospace;color:#c9cfdd;padding:8px 16px;border:1px solid rgba(255,255,255,.14);border-radius:999px;background:rgba(255,255,255,.03)}
+.card{position:absolute;right:72px;top:50%;transform:translateY(-50%);width:440px;padding:18px 18px 16px;border-radius:26px;background:linear-gradient(160deg,rgba(255,255,255,.09),rgba(255,255,255,.03));border:1px solid rgba(255,255,255,.12);box-shadow:0 30px 80px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.12);backdrop-filter:blur(20px)}
+.hero{display:flex;align-items:center;justify-content:space-between;padding:2px 4px 12px;border-bottom:1px solid rgba(255,255,255,.08)}
+.hero small{font-size:13px;color:#9aa2b6;font-weight:600;letter-spacing:.2px}
+.num{font-size:44px;font-weight:700;letter-spacing:-2px;line-height:1.05}
+.num span{font-size:24px;color:#9aa2b6;margin-left:4px;letter-spacing:0}
+.sub{font-size:12.5px;color:#8a92a6;margin-top:2px}
+.rows{margin-top:10px;display:flex;flex-direction:column;gap:5px}
+.row{display:flex;align-items:center;gap:12px;padding:7px 10px;border-radius:12px;background:rgba(255,255,255,.035)}
+.ico{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;font-size:14px;font-weight:700}
+.name{flex:1;min-width:0}.name b{display:block;font-size:14px;font-weight:600}.name i{display:block;font-style:normal;font:11.5px ui-monospace,"SF Mono",monospace;color:#7f879b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.v{font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px}
+.safe{color:#7fb2ff;background:rgba(80,140,255,.16)}.keep{color:#aeb4c2;background:rgba(255,255,255,.08)}.rev{color:#ffb35c;background:rgba(255,160,60,.16)}
+.size{width:62px;text-align:right;font-size:13.5px;font-weight:600;color:#dfe3ee}
+.btn{margin-top:12px;display:flex;align-items:center;justify-content:center;gap:8px;height:38px;border-radius:999px;background:linear-gradient(180deg,#5a8bff,#3f6ff0);font-weight:650;font-size:15px;box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 8px 24px rgba(63,111,240,.35)}
+</style></head><body>
+<div class="grid"></div><div class="glow1"></div><div class="glow2"></div>
+<div class="left">
+ <div class="brand"><img src="icon.png" alt=""><h1>devsweep</h1></div>
+ <p class="tag"><b>Reclaim the disk space dev work leaves behind.</b><br>Dry run first, re-checked right before every delete.</p>
+ <div class="pills"><span class="pill">macOS menu bar app</span><span class="pill">Go CLI</span><span class="pill">MIT</span></div>
+</div>
+<div class="card">
+ <div class="hero"><div><small>RECLAIMABLE</small><div class="num">10.4<span>GB</span></div><div class="sub">21 safe to clean · 8 kept or need review</div></div>
+  <svg width="84" height="84" viewBox="0 0 42 42"><g fill="none" stroke-width="6" transform="rotate(-90 21 21)">
+   <circle cx="21" cy="21" r="15.9" stroke="rgba(255,255,255,.07)"/>
+   <circle cx="21" cy="21" r="15.9" stroke="#4E822C" stroke-dasharray="57 43" stroke-dashoffset="0"/>
+   <circle cx="21" cy="21" r="15.9" stroke="#12AEDB" stroke-dasharray="28 72" stroke-dashoffset="-58"/>
+   <circle cx="21" cy="21" r="15.9" stroke="#5673F0" stroke-dasharray="7 93" stroke-dashoffset="-87"/>
+   <circle cx="21" cy="21" r="15.9" stroke="#CA449A" stroke-dasharray="5 95" stroke-dashoffset="-95"/></g></svg>
+ </div>
+ <div class="rows">
+  <div class="row"><div class="ico" style="background:rgba(78,130,44,.22);color:#7fb85a"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M8 1.5 14 4.8v6.4L8 14.5 2 11.2V4.8z"/><path d="M2 4.8 8 8l6-3.2M8 8v6.5"/></svg></div><div class="name"><b>node_modules</b><i>~/Development/app-worktrees/captions</i></div><span class="v safe">Safe</span><div class="size">1.8 GB</div></div>
+  <div class="row"><div class="ico" style="background:rgba(86,115,240,.2);color:#8ea2ff"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="4" cy="3" r="1.7"/><circle cx="4" cy="13" r="1.7"/><circle cx="12" cy="5" r="1.7"/><path d="M4 4.7v6.6M12 6.7c0 3-8 2-8 4.6"/></svg></div><div class="name"><b>cr-1137</b><i>git worktree remove</i></div><span class="v safe">Safe</span><div class="size">39 MB</div></div>
+  <div class="row"><div class="ico" style="background:rgba(255,160,60,.16);color:#ffb35c">!</div><div class="name"><b>musing-payne</b><i>broken worktree link</i></div><span class="v rev">Review</span><div class="size">4 MB</div></div>
+ </div>
+ <div class="btn">✦ Review &amp; Clean…</div>
+</div>
+</body></html>

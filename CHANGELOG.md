@@ -1,0 +1,125 @@
+# Changelog
+
+All notable changes to this project are documented in this file. The format is
+based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+Nothing has been tagged or released yet, so everything below is unreleased.
+The milestones are reconstructed from the commit history and the docs; the
+version numbers are internal and do not correspond to git tags.
+
+## [Unreleased]
+
+### App 0.1 and the client contract
+
+Not yet committed.
+
+#### Added
+
+- Devsweep for macOS: a SwiftUI menu bar panel and window over the CLI, for
+  macOS 26 and later. The panel shows the reclaimable total and the largest
+  safe items; the window has an overview, a list per kind and an inspector with
+  the evidence and warnings behind each verdict.
+- A clean flow that always runs `apply --json` as a dry run first, then sends
+  only the IDs that passed it, with `--yes`. It never uses `--all-safe`, and a
+  real run cannot be cancelled halfway.
+- Optional daily or weekly background scans that only scan and notify, launch
+  at login, and a choice of scan folders and worktree idle days.
+- A demo mode (`--demo`) that reads the contract fixtures instead of running
+  the CLI and touches nothing on disk, with preset scenes for screenshots.
+- `app/macos/build.sh`, which bundles the CLI at `Contents/Helpers/devsweep`,
+  where it inherits the app's Full Disk Access, and signs the helper and the
+  app with the hardened runtime.
+- `DevsweepKit`, a Swift package with the contract types, the CLI and demo
+  engines and the view-model logic, fully unit tested. Unknown kinds, verdicts
+  and statuses decode as an explicit unknown case.
+- The client contract in `contract/`: the plan and the apply event stream,
+  exit codes, versioning rules and golden fixtures. A Go test proves the CLI's
+  encoders produce exactly the fixtures, and the Swift tests decode every one.
+
+### CLI 0.5 - 2026-12-14
+
+#### Added
+
+- Stale nvm Node versions (`nvm_node`). A version is kept when it is the active
+  node, the `default` alias target, the target of a `.nvmrc` or
+  `.node-version` pin, used by a running process, referenced by a launch agent,
+  shell profile or Claude config, or the host of a pnpm runner a store needs.
+  Otherwise it is `safe` and removed with `nvm uninstall` after a fresh re-check
+  and path guards.
+
+#### Changed
+
+- `lsof` now reads each process's working directory and executable in one
+  call.
+
+### CLI 0.4 - 2026-12-14
+
+#### Added
+
+- pnpm store versions (`pnpm_store`), one candidate per store version
+  directory. The pnpm that prunes a store is found by asking every offline
+  runner (the pnpm on `PATH`, nvm's binaries, the corepack cache) for its store
+  path, never by version number, and that answer is checked again right before
+  pruning.
+- A warning in the evidence that pnpm 10 and older can empty the store when
+  `node_modules` are APFS clones.
+
+#### Changed
+
+- A store's recency now comes from the entries inside it, not from the store
+  root's mtime.
+- A whole store is never `safe` to remove. A store with no runner, no pins and
+  30 idle days is only flagged as `needs_review`.
+
+### CLI 0.3 - 2026-12-12
+
+#### Added
+
+- `scan --jobs`, `--timings` and `--profile`.
+
+#### Changed
+
+- Candidates are sized by bounded parallel walkers that overlap discovery,
+  `lsof` and git. Shared inodes are attributed afterwards in a fixed priority
+  order, so the plan is identical to a sequential run. A scan of
+  `~/Development` on the maintainer's machine dropped from about 130 s to about
+  16 s.
+- `apply` skips the uv cache at once when a `uv` or `uvx` process is running,
+  and lowers the uv lock timeout to 5 seconds.
+
+#### Fixed
+
+- The pnpm store is no longer sized. `node_modules` are APFS clones of it, so
+  what a prune reclaims cannot be estimated and is reported as unknown.
+
+### CLI 0.2 - 2026-12-12
+
+#### Added
+
+- `apply`, which reclaims candidates from a saved plan by ID or with
+  `--all-safe`. Without `--yes` it is a dry run that changes nothing.
+- A fresh re-classification of each candidate with the same rules as `scan`
+  right before it is touched; it is skipped if it is no longer `safe`.
+- Pure guards that refuse symlinks, paths outside the plan's roots, tampered
+  IDs and worktrees whose metadata no longer points back at them.
+- Worktrees are removed with `git worktree remove` without `--force`, so
+  branches survive. Caches are cleaned with their own tools, with Homebrew
+  autoremove disabled and uv never forced.
+- `apply --json`, which prints NDJSON progress events.
+
+#### Changed
+
+- **Breaking:** fatal startup errors now exit 1. Exit 2 means at least one
+  candidate was skipped.
+
+### CLI 0.1 - 2026-12-12
+
+#### Added
+
+- `scan`, a read-only scan of git worktrees, `node_modules` and tool caches
+  under the given roots, with a versioned JSON plan and stable candidate IDs.
+  `git status` runs without optional locks, so the index is never rewritten.
+- Safety rules: worktree metadata is resolved from the `.git` file, idle time
+  comes from `logs/HEAD`, broken links after a repo move are flagged for
+  review, in-use paths are detected with `lsof`, and sizes are deduplicated by
+  inode so hardlinks are not counted twice.

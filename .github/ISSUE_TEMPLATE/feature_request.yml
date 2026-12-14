@@ -1,0 +1,59 @@
+name: Feature request
+description: Suggest something Devsweep should find or do, or do differently.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do
+      description: >
+        The situation, not the solution. What is taking up space, or what got
+        in the way?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like it to do
+    validations:
+      required: true
+
+  - type: textarea
+    id: safety
+    attributes:
+      label: How it would know it is safe
+      description: >
+        If this is a new kind of candidate or a change to a rule: what evidence
+        would make it safe, what would make it keep, and which tool's own
+        command should clean it.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part
+      multiple: true
+      options:
+        - A new kind of candidate
+        - Safety rules or verdicts
+        - The CLI
+        - The macOS app
+        - The JSON contract
+        - Build, packaging or platform support
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Before you file this
+      options:
+        - label: >
+            This keeps the work on the user's own machine. Devsweep does not
+            talk to any server, and anything that would is out of scope.
+          required: true
+        - label: >
+            I searched the open issues and this is not already there.
+          required: true

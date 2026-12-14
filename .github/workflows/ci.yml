@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # So the checks can be re-run from the Actions tab without an empty commit.
+  workflow_dispatch:
+
+# A new push to the same branch makes the previous run's answer irrelevant.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    # macOS only. The CLI reads Darwin-specific stat fields (Atimespec, an int32
+    # Dev) in internal/adapters/fsys, so it does not compile for Linux yet. Add
+    # ubuntu-latest to the matrix once that code is split by build tags.
+    name: Go (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - run: go test ./...
+      - run: go test -race ./...
+
+  swift:
+    # DevsweepKit declares platforms: [.macOS("26.0")] and swift-tools-version
+    # 6.2, so it needs the macOS 26 SDK, which ships with Xcode 26.
+    name: DevsweepKit (Swift)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Require the macOS 26 SDK or later
+        run: |
+          xcodebuild -version
+          swift --version
+          sdk="$(xcrun --sdk macosx --show-sdk-version)"
+          echo "macOS SDK $sdk"
+          if [ "${sdk%%.*}" -lt 26 ]; then
+            echo "DevsweepKit needs the macOS 26 SDK (Xcode 26 or later)."
+            exit 1
+          fi
+      - name: swift test
+        working-directory: app/macos/DevsweepKit
+        run: swift test
