@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-14T15:42:07Z",
+  "roots": [
+    "/Users/demo/Development"
+  ],
+  "min_idle_days": 3,
+  "candidates": [
+    {
+      "id": "00781c08a86c3951",
+      "kind": "cache",
+      "path": "/Users/demo/.bun/install/cache",
+      "bytes": 990806016,
+      "reason": "bun cache",
+      "verdict": "safe",
+      "evidence": [
+        "bun cache; regenerated on demand",
+        "preferred cleanup: bun pm cache rm",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ],
+      "tags": [
+        "regenerable"
+      ]
+    },
+    {
+      "id": "a3122ccfcea830b4",
+      "kind": "cache",
+      "path": "/Users/demo/.cache/uv",
+      "bytes": 1784205312,
+      "reason": "uv cache",
+      "verdict": "safe",
+      "evidence": [
+        "uv cache; regenerated on demand",
+        "a running uv process holds a lock on this cache; a forced clean breaks running uvx-based tools (e.g. MCP servers)",
+        "preferred cleanup: uv cache clean (waits for the lock) or uv cache prune",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "b520e20b2c00e055",
+      "kind": "docker_image",
+      "path": "/Users/demo/.docker/images/old",
+      "bytes": 734003200,
+      "reason": "dangling image",
+      "verdict": "quarantine",
+      "evidence": [
+        "dangling for 41 days"
+      ],
+      "confidence": 0.93
+    }
+  ],
+  "totals": {
+    "reclaimable_bytes": 2775011328,
+    "by_kind": {
+      "worktree": 0,
+      "node_modules": 0,
+      "cache": 2775011328,
+      "pnpm_store": 0,
+      "nvm_node": 0,
+      "docker_image": 0
+    }
+  },
+  "errors": [
+    {
+      "path": "/Users/demo/.docker",
+      "kind": "timeout",
+      "message": "docker did not answer within 5s",
+      "retryable": true
+    }
+  ],
+  "host": {
+    "os": "darwin",
+    "arch": "arm64"
+  }
+}

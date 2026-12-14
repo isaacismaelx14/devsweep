@@ -1,0 +1,237 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-14T15:42:07Z",
+  "roots": [
+    "/Users/demo/Development"
+  ],
+  "min_idle_days": 3,
+  "candidates": [
+    {
+      "id": "00781c08a86c3951",
+      "kind": "cache",
+      "path": "/Users/demo/.bun/install/cache",
+      "bytes": 990806016,
+      "reason": "bun cache",
+      "verdict": "safe",
+      "evidence": [
+        "bun cache; regenerated on demand",
+        "preferred cleanup: bun pm cache rm",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "a3122ccfcea830b4",
+      "kind": "cache",
+      "path": "/Users/demo/.cache/uv",
+      "bytes": 1784205312,
+      "reason": "uv cache",
+      "verdict": "safe",
+      "evidence": [
+        "uv cache; regenerated on demand",
+        "a running uv process holds a lock on this cache; a forced clean breaks running uvx-based tools (e.g. MCP servers)",
+        "preferred cleanup: uv cache clean (waits for the lock) or uv cache prune",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "c8158a58d7466700",
+      "kind": "cache",
+      "path": "/Users/demo/.npm/_cacache",
+      "bytes": 146386944,
+      "reason": "npm cache",
+      "verdict": "safe",
+      "evidence": [
+        "npm cache; regenerated on demand",
+        "preferred cleanup: npm cache clean --force",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "a0486f064e734331",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/oss/keyring/.claude/worktrees/musing-payne-5ce188",
+      "bytes": 3858432,
+      "reason": "broken worktree link",
+      "verdict": "needs_review",
+      "evidence": [
+        ".git file points at /Users/demo/Development/keyring/.git/worktrees/musing-payne-5ce188, which does not exist (main repo moved or metadata pruned?)",
+        "no main repo in the scanned roots registers this worktree; locate it, then run: git -C <main-repo> worktree repair /Users/demo/Development/oss/keyring/.claude/worktrees/musing-payne-5ce188",
+        "last activity unknown",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "e8aaa20d6f53e73a",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/work/orders-api-worktrees/cr-1137",
+      "bytes": 39350272,
+      "reason": "clean, unlocked, unused, idle 25 days",
+      "verdict": "safe",
+      "evidence": [
+        "last activity 2026-11-19T03:39:39Z from logs/HEAD, idle 25 days",
+        "working tree clean",
+        "no running process has its cwd inside",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "dcde1766de6f4ab2",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/work/orders-api-worktrees/docs-bridge",
+      "bytes": 26537984,
+      "reason": "has uncommitted changes",
+      "verdict": "keep",
+      "evidence": [
+        "last activity 2026-11-19T03:39:39Z from logs/HEAD, idle 25 days",
+        "4 uncommitted changes",
+        "no running process has its cwd inside",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "52b870794156b1ee",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/work/orders-api-worktrees/feat-just-joined",
+      "bytes": 480833536,
+      "reason": "clean, unlocked, unused, idle 25 days",
+      "verdict": "safe",
+      "evidence": [
+        "last activity 2026-11-19T03:39:39Z from logs/HEAD, idle 25 days",
+        "working tree clean",
+        "no running process has its cwd inside",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "9c8d02012cbfe46b",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/work/orders-api-worktrees/instant-task-id",
+      "bytes": 70123520,
+      "reason": "clean, unlocked, unused, idle 25 days",
+      "verdict": "safe",
+      "evidence": [
+        "last activity 2026-11-19T03:39:39Z from logs/HEAD, idle 25 days",
+        "working tree clean",
+        "no running process has its cwd inside",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "113881c1d509a327",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/work/orders-api-worktrees/late-save-fix",
+      "bytes": 99856384,
+      "reason": "clean, unlocked, unused, idle 6 days",
+      "verdict": "safe",
+      "evidence": [
+        "last activity 2026-12-08T15:33:20Z from logs/HEAD, idle 6 days",
+        "working tree clean",
+        "no running process has its cwd inside",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "2afc8465314cbfdc",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/work/orders-api-worktrees/onboarding-flow",
+      "bytes": 105103360,
+      "reason": "recent activity (less than 3 days idle)",
+      "verdict": "keep",
+      "evidence": [
+        "last activity 2026-12-14T19:36:31Z from logs/HEAD, idle 0 days",
+        "working tree clean",
+        "no running process has its cwd inside",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "41d1df59a828e407",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/work/orders-api-worktrees/prod-push",
+      "bytes": 102531072,
+      "reason": "clean, unlocked, unused, idle 4 days",
+      "verdict": "safe",
+      "evidence": [
+        "last activity 2026-12-10T13:42:07Z from logs/HEAD, idle 4 days",
+        "working tree clean",
+        "no running process has its cwd inside",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "00aba17809cad42b",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/work/orders-api/.claude/worktrees/bold-kilby-a32b64",
+      "bytes": 105070592,
+      "reason": "in use by a running process",
+      "verdict": "keep",
+      "evidence": [
+        "last activity 2026-12-14T15:38:33Z from HEAD, idle 0 days",
+        "working tree clean",
+        "in use: pid 47058 (disclaimer) cwd /Users/demo/Development/work/orders-api/.claude/worktrees/bold-kilby-a32b64",
+        "in use: pid 47059 (claude) cwd /Users/demo/Development/work/orders-api/.claude/worktrees/bold-kilby-a32b64",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "07f1e13b6bb74077",
+      "kind": "cache",
+      "path": "/Users/demo/Library/Caches/Homebrew",
+      "bytes": 44544000,
+      "reason": "homebrew cache",
+      "verdict": "safe",
+      "evidence": [
+        "homebrew cache; regenerated on demand",
+        "preferred cleanup: brew cleanup --prune=all",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "03c820a64030b906",
+      "kind": "cache",
+      "path": "/Users/demo/Library/Developer/Xcode/DerivedData",
+      "bytes": 0,
+      "reason": "xcode cache",
+      "verdict": "safe",
+      "evidence": [
+        "xcode cache; regenerated on demand",
+        "Xcode rebuilds DerivedData on the next build; close Xcode first"
+      ]
+    }
+  ],
+  "totals": {
+    "reclaimable_bytes": 3758637056,
+    "by_kind": {
+      "worktree": 792694784,
+      "node_modules": 0,
+      "cache": 2965942272,
+      "pnpm_store": 0,
+      "nvm_node": 0
+    }
+  },
+  "errors": [
+    {
+      "path": "/Users/demo/Development/oss/old-site/node_modules",
+      "kind": "not_found",
+      "message": "lstat /Users/demo/Development/oss/old-site/node_modules: no such file or directory"
+    },
+    {
+      "path": "/Users/demo/.claude.json",
+      "kind": "other",
+      "message": "read /Users/demo/.claude.json: input/output error"
+    }
+  ]
+}

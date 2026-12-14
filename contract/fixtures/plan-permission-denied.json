@@ -1,0 +1,198 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-14T15:42:07Z",
+  "roots": [
+    "/Users/demo/Development"
+  ],
+  "min_idle_days": 3,
+  "candidates": [
+    {
+      "id": "00781c08a86c3951",
+      "kind": "cache",
+      "path": "/Users/demo/.bun/install/cache",
+      "bytes": 990806016,
+      "reason": "bun cache",
+      "verdict": "safe",
+      "evidence": [
+        "bun cache; regenerated on demand",
+        "preferred cleanup: bun pm cache rm",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "a3122ccfcea830b4",
+      "kind": "cache",
+      "path": "/Users/demo/.cache/uv",
+      "bytes": 1784205312,
+      "reason": "uv cache",
+      "verdict": "safe",
+      "evidence": [
+        "uv cache; regenerated on demand",
+        "a running uv process holds a lock on this cache; a forced clean breaks running uvx-based tools (e.g. MCP servers)",
+        "preferred cleanup: uv cache clean (waits for the lock) or uv cache prune",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "c8158a58d7466700",
+      "kind": "cache",
+      "path": "/Users/demo/.npm/_cacache",
+      "bytes": 146386944,
+      "reason": "npm cache",
+      "verdict": "safe",
+      "evidence": [
+        "npm cache; regenerated on demand",
+        "preferred cleanup: npm cache clean --force",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "479fc9defe40ac77",
+      "kind": "nvm_node",
+      "path": "/Users/demo/.nvm/versions/node/v20.19.4",
+      "bytes": 296595456,
+      "reason": "kept: pinned by 1 files; referenced by 1 files; hosts a pnpm runner",
+      "verdict": "keep",
+      "evidence": [
+        "pinned by 1 files: /Users/demo/Development/work/mobile-app/.nvmrc",
+        "referenced by /Users/demo/Library/LaunchAgents/com.github.facebook.watchman.plist",
+        "hosts the pnpm runner devsweep uses for /Users/demo/Library/pnpm/store/v10; removing it would leave that store without a runner",
+        "hosts the pnpm runner devsweep uses for /Users/demo/Library/pnpm/store/v3; removing it would leave that store without a runner",
+        "global packages that disappear with it: eas-cli, pnpm",
+        "satisfies engines.node of 16 of 79 checkouts (informational)",
+        "bin/node last accessed 2026-11-13 (31 days ago; weak signal: macOS updates atime lazily)",
+        "default alias \".\" does not resolve to an installed version",
+        "pin files that resolve to no installed version: /Users/demo/Development/personal/commit-cli/projects/docs/.nvmrc (18), /Users/demo/Development/oss/stackkit-worktrees/access-plan/.node-version (24.22.2), /Users/demo/Development/oss/stackkit/.claude/worktrees/serene-leavitt-33b4e4/.node-version (22.12.0), /Users/demo/Development/oss/stackkit/.node-version (24.22.2)",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "73440b8b97663b19",
+      "kind": "nvm_node",
+      "path": "/Users/demo/.nvm/versions/node/v20.20.1",
+      "bytes": 183054336,
+      "reason": "unused: not active, default, pinned, running, referenced or hosting a pnpm runner",
+      "verdict": "safe",
+      "evidence": [
+        "global packages that disappear with it: pnpm",
+        "satisfies engines.node of 16 of 79 checkouts (informational)",
+        "bin/node last accessed 2026-11-26 (18 days ago; weak signal: macOS updates atime lazily)",
+        "default alias \".\" does not resolve to an installed version",
+        "pin files that resolve to no installed version: /Users/demo/Development/personal/commit-cli/projects/docs/.nvmrc (18), /Users/demo/Development/oss/stackkit-worktrees/access-plan/.node-version (24.22.2), /Users/demo/Development/oss/stackkit/.claude/worktrees/serene-leavitt-33b4e4/.node-version (22.12.0), /Users/demo/Development/oss/stackkit/.node-version (24.22.2)",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "e1f60e7ba18a5d80",
+      "kind": "nvm_node",
+      "path": "/Users/demo/.nvm/versions/node/v22.13.1",
+      "bytes": 197423104,
+      "reason": "unused: not active, default, pinned, running, referenced or hosting a pnpm runner",
+      "verdict": "safe",
+      "evidence": [
+        "no global packages besides npm and corepack",
+        "satisfies engines.node of 34 of 79 checkouts (informational)",
+        "bin/node last accessed 2026-10-23 (51 days ago; weak signal: macOS updates atime lazily)",
+        "default alias \".\" does not resolve to an installed version",
+        "pin files that resolve to no installed version: /Users/demo/Development/personal/commit-cli/projects/docs/.nvmrc (18), /Users/demo/Development/oss/stackkit-worktrees/access-plan/.node-version (24.22.2), /Users/demo/Development/oss/stackkit/.claude/worktrees/serene-leavitt-33b4e4/.node-version (22.12.0), /Users/demo/Development/oss/stackkit/.node-version (24.22.2)",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "d4c8d519e9704e8e",
+      "kind": "nvm_node",
+      "path": "/Users/demo/.nvm/versions/node/v22.22.1",
+      "bytes": 219848704,
+      "reason": "unused: not active, default, pinned, running, referenced or hosting a pnpm runner",
+      "verdict": "safe",
+      "evidence": [
+        "global packages that disappear with it: pnpm",
+        "satisfies engines.node of 44 of 79 checkouts (informational)",
+        "bin/node last accessed 2026-10-23 (51 days ago; weak signal: macOS updates atime lazily)",
+        "default alias \".\" does not resolve to an installed version",
+        "pin files that resolve to no installed version: /Users/demo/Development/personal/commit-cli/projects/docs/.nvmrc (18), /Users/demo/Development/oss/stackkit-worktrees/access-plan/.node-version (24.22.2), /Users/demo/Development/oss/stackkit/.claude/worktrees/serene-leavitt-33b4e4/.node-version (22.12.0), /Users/demo/Development/oss/stackkit/.node-version (24.22.2)",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "4c59fa79f797022f",
+      "kind": "nvm_node",
+      "path": "/Users/demo/.nvm/versions/node/v25.8.0",
+      "bytes": 1329250304,
+      "reason": "kept: active; 48 running processes; hosts a pnpm runner",
+      "verdict": "keep",
+      "evidence": [
+        "active: the node on PATH resolves inside this version",
+        "running: pid 15616 (node) executes /Users/demo/.nvm/versions/node/v25.8.0/bin/node",
+        "running: pid 15617 (node) executes /Users/demo/.nvm/versions/node/v25.8.0/bin/node",
+        "running: pid 15621 (node) executes /Users/demo/.nvm/versions/node/v25.8.0/lib/node_modules/@colbymchenry/codegraph/node_modules/@colbymchenry/codegraph-darwin-arm64/node",
+        "running: pid 15659 (node) executes /Users/demo/.nvm/versions/node/v25.8.0/lib/node_modules/@colbymchenry/codegraph/node_modules/@colbymchenry/codegraph-darwin-arm64/node",
+        "running: 44 more processes",
+        "hosts the pnpm runner devsweep uses for /Users/demo/Library/pnpm/store/v11; removing it would leave that store without a runner",
+        "global packages that disappear with it: @colbymchenry/codegraph, @higgsfield/cli, @openai/codex, @railway/cli, bun, pnpm, vercel",
+        "satisfies engines.node of 42 of 79 checkouts (informational)",
+        "bin/node last accessed 2026-12-14 (0 days ago; weak signal: macOS updates atime lazily)",
+        "default alias \".\" does not resolve to an installed version",
+        "pin files that resolve to no installed version: /Users/demo/Development/personal/commit-cli/projects/docs/.nvmrc (18), /Users/demo/Development/oss/stackkit-worktrees/access-plan/.node-version (24.22.2), /Users/demo/Development/oss/stackkit/.claude/worktrees/serene-leavitt-33b4e4/.node-version (22.12.0), /Users/demo/Development/oss/stackkit/.node-version (24.22.2)",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "4 hardlinked files (e.g. pnpm); their space is freed only when every link is removed",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "07f1e13b6bb74077",
+      "kind": "cache",
+      "path": "/Users/demo/Library/Caches/Homebrew",
+      "bytes": 44544000,
+      "reason": "homebrew cache",
+      "verdict": "safe",
+      "evidence": [
+        "homebrew cache; regenerated on demand",
+        "preferred cleanup: brew cleanup --prune=all",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "03c820a64030b906",
+      "kind": "cache",
+      "path": "/Users/demo/Library/Developer/Xcode/DerivedData",
+      "bytes": 0,
+      "reason": "xcode cache",
+      "verdict": "safe",
+      "evidence": [
+        "xcode cache; regenerated on demand",
+        "Xcode rebuilds DerivedData on the next build; close Xcode first"
+      ]
+    }
+  ],
+  "totals": {
+    "reclaimable_bytes": 3566268416,
+    "by_kind": {
+      "worktree": 0,
+      "node_modules": 0,
+      "cache": 2965942272,
+      "pnpm_store": 0,
+      "nvm_node": 600326144
+    }
+  },
+  "errors": [
+    {
+      "path": "/Users/demo/Development",
+      "kind": "permission",
+      "message": "open /Users/demo/Development: operation not permitted"
+    },
+    {
+      "path": "/Users/demo/Library/Developer/Xcode/DerivedData",
+      "kind": "permission",
+      "message": "open /Users/demo/Library/Developer/Xcode/DerivedData: operation not permitted"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-14T15:42:07Z",
+  "roots": [
+    "/Users/demo/Development"
+  ],
+  "min_idle_days": 3,
+  "candidates": [],
+  "totals": {
+    "reclaimable_bytes": 0,
+    "by_kind": {
+      "worktree": 0,
+      "node_modules": 0,
+      "cache": 0,
+      "pnpm_store": 0,
+      "nvm_node": 0
+    }
+  },
+  "errors": []
+}

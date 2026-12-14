@@ -1,0 +1,7 @@
+{"event":"start","total":5,"dry_run":false}
+{"event":"candidate","id":"f3281f6dd5e7008e","path":"/Users/demo/Development/work/orders-api-worktrees/captions/node_modules","kind":"node_modules","status":"removed","reason":"owner idle 3 days, not in use","freed_bytes":1800765440}
+{"event":"candidate","id":"e8aaa20d6f53e73a","path":"/Users/demo/Development/work/orders-api-worktrees/cr-1137","kind":"worktree","status":"removed","reason":"clean, unlocked, unused, idle 25 days","freed_bytes":39350272}
+{"event":"candidate","id":"f772091d8f55f6f3","path":"/Users/demo/Library/pnpm/store/v10","kind":"pnpm_store","status":"removed","reason":"/Users/demo/.nvm/versions/node/v20.19.4/bin/pnpm store prune: Removed 1843 packages","freed_bytes":0}
+{"event":"candidate","id":"e1f60e7ba18a5d80","path":"/Users/demo/.nvm/versions/node/v22.13.1","kind":"nvm_node","status":"removed","reason":"unused: not active, default, pinned, running, referenced or hosting a pnpm runner","freed_bytes":197423104}
+{"event":"candidate","id":"c8158a58d7466700","path":"/Users/demo/.npm/_cacache","kind":"cache","status":"removed","reason":"npm cache","freed_bytes":146386944}
+{"event":"done","removed":5,"would_remove":0,"skipped":0,"failed":0,"freed_bytes":2183925760,"dry_run":false}

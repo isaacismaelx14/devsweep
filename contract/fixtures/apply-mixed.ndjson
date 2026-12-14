@@ -1,0 +1,7 @@
+{"event":"start","total":5,"dry_run":false}
+{"event":"candidate","id":"271010b66543dc03","path":"/Users/demo/Development/work/orders-api-worktrees/design-export/node_modules","kind":"node_modules","status":"removed","reason":"owner idle 4 days, not in use","freed_bytes":1799188480}
+{"event":"candidate","id":"52b870794156b1ee","path":"/Users/demo/Development/work/orders-api-worktrees/feat-just-joined","kind":"worktree","status":"skipped","reason":"no longer safe: has uncommitted changes","freed_bytes":0}
+{"event":"candidate","id":"deadbeefdeadbeef","path":"","kind":"","status":"skipped","reason":"id not in plan","freed_bytes":0}
+{"event":"candidate","id":"a3122ccfcea830b4","path":"/Users/demo/.cache/uv","kind":"cache","status":"skipped","reason":"locked by a running uv process (pid 4121 uvx)","freed_bytes":0}
+{"event":"candidate","id":"e8aaa20d6f53e73a","path":"/Users/demo/Development/work/orders-api-worktrees/cr-1137","kind":"worktree","status":"failed","reason":"git worktree remove: fatal: '/Users/demo/Development/work/orders-api-worktrees/cr-1137' contains modified or untracked files, use --force to delete it","freed_bytes":0}
+{"event":"done","removed":1,"would_remove":0,"skipped":3,"failed":1,"freed_bytes":1799188480,"dry_run":false}

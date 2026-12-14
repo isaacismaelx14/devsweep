@@ -1,0 +1,508 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-14T15:42:07Z",
+  "roots": [
+    "/Users/demo/Development"
+  ],
+  "min_idle_days": 3,
+  "candidates": [
+    {
+      "id": "00781c08a86c3951",
+      "kind": "cache",
+      "path": "/Users/demo/.bun/install/cache",
+      "bytes": 990806016,
+      "reason": "bun cache",
+      "verdict": "safe",
+      "evidence": [
+        "bun cache; regenerated on demand",
+        "preferred cleanup: bun pm cache rm",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "a3122ccfcea830b4",
+      "kind": "cache",
+      "path": "/Users/demo/.cache/uv",
+      "bytes": 1784205312,
+      "reason": "uv cache",
+      "verdict": "safe",
+      "evidence": [
+        "uv cache; regenerated on demand",
+        "a running uv process holds a lock on this cache; a forced clean breaks running uvx-based tools (e.g. MCP servers)",
+        "preferred cleanup: uv cache clean (waits for the lock) or uv cache prune",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "c8158a58d7466700",
+      "kind": "cache",
+      "path": "/Users/demo/.npm/_cacache",
+      "bytes": 146386944,
+      "reason": "npm cache",
+      "verdict": "safe",
+      "evidence": [
+        "npm cache; regenerated on demand",
+        "preferred cleanup: npm cache clean --force",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "479fc9defe40ac77",
+      "kind": "nvm_node",
+      "path": "/Users/demo/.nvm/versions/node/v20.19.4",
+      "bytes": 296595456,
+      "reason": "kept: pinned by 1 files; referenced by 1 files; hosts a pnpm runner",
+      "verdict": "keep",
+      "evidence": [
+        "pinned by 1 files: /Users/demo/Development/work/mobile-app/.nvmrc",
+        "referenced by /Users/demo/Library/LaunchAgents/com.github.facebook.watchman.plist",
+        "hosts the pnpm runner devsweep uses for /Users/demo/Library/pnpm/store/v10; removing it would leave that store without a runner",
+        "hosts the pnpm runner devsweep uses for /Users/demo/Library/pnpm/store/v3; removing it would leave that store without a runner",
+        "global packages that disappear with it: eas-cli, pnpm",
+        "satisfies engines.node of 16 of 79 checkouts (informational)",
+        "bin/node last accessed 2026-11-13 (31 days ago; weak signal: macOS updates atime lazily)",
+        "default alias \".\" does not resolve to an installed version",
+        "pin files that resolve to no installed version: /Users/demo/Development/personal/commit-cli/projects/docs/.nvmrc (18), /Users/demo/Development/oss/stackkit-worktrees/access-plan/.node-version (24.22.2), /Users/demo/Development/oss/stackkit/.claude/worktrees/serene-leavitt-33b4e4/.node-version (22.12.0), /Users/demo/Development/oss/stackkit/.node-version (24.22.2)",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "73440b8b97663b19",
+      "kind": "nvm_node",
+      "path": "/Users/demo/.nvm/versions/node/v20.20.1",
+      "bytes": 183054336,
+      "reason": "unused: not active, default, pinned, running, referenced or hosting a pnpm runner",
+      "verdict": "safe",
+      "evidence": [
+        "global packages that disappear with it: pnpm",
+        "satisfies engines.node of 16 of 79 checkouts (informational)",
+        "bin/node last accessed 2026-11-26 (18 days ago; weak signal: macOS updates atime lazily)",
+        "default alias \".\" does not resolve to an installed version",
+        "pin files that resolve to no installed version: /Users/demo/Development/personal/commit-cli/projects/docs/.nvmrc (18), /Users/demo/Development/oss/stackkit-worktrees/access-plan/.node-version (24.22.2), /Users/demo/Development/oss/stackkit/.claude/worktrees/serene-leavitt-33b4e4/.node-version (22.12.0), /Users/demo/Development/oss/stackkit/.node-version (24.22.2)",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "e1f60e7ba18a5d80",
+      "kind": "nvm_node",
+      "path": "/Users/demo/.nvm/versions/node/v22.13.1",
+      "bytes": 197423104,
+      "reason": "unused: not active, default, pinned, running, referenced or hosting a pnpm runner",
+      "verdict": "safe",
+      "evidence": [
+        "no global packages besides npm and corepack",
+        "satisfies engines.node of 34 of 79 checkouts (informational)",
+        "bin/node last accessed 2026-10-23 (51 days ago; weak signal: macOS updates atime lazily)",
+        "default alias \".\" does not resolve to an installed version",
+        "pin files that resolve to no installed version: /Users/demo/Development/personal/commit-cli/projects/docs/.nvmrc (18), /Users/demo/Development/oss/stackkit-worktrees/access-plan/.node-version (24.22.2), /Users/demo/Development/oss/stackkit/.claude/worktrees/serene-leavitt-33b4e4/.node-version (22.12.0), /Users/demo/Development/oss/stackkit/.node-version (24.22.2)",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "d4c8d519e9704e8e",
+      "kind": "nvm_node",
+      "path": "/Users/demo/.nvm/versions/node/v22.22.1",
+      "bytes": 219848704,
+      "reason": "unused: not active, default, pinned, running, referenced or hosting a pnpm runner",
+      "verdict": "safe",
+      "evidence": [
+        "global packages that disappear with it: pnpm",
+        "satisfies engines.node of 44 of 79 checkouts (informational)",
+        "bin/node last accessed 2026-10-23 (51 days ago; weak signal: macOS updates atime lazily)",
+        "default alias \".\" does not resolve to an installed version",
+        "pin files that resolve to no installed version: /Users/demo/Development/personal/commit-cli/projects/docs/.nvmrc (18), /Users/demo/Development/oss/stackkit-worktrees/access-plan/.node-version (24.22.2), /Users/demo/Development/oss/stackkit/.claude/worktrees/serene-leavitt-33b4e4/.node-version (22.12.0), /Users/demo/Development/oss/stackkit/.node-version (24.22.2)",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "4c59fa79f797022f",
+      "kind": "nvm_node",
+      "path": "/Users/demo/.nvm/versions/node/v25.8.0",
+      "bytes": 1329250304,
+      "reason": "kept: active; 48 running processes; hosts a pnpm runner",
+      "verdict": "keep",
+      "evidence": [
+        "active: the node on PATH resolves inside this version",
+        "running: pid 15616 (node) executes /Users/demo/.nvm/versions/node/v25.8.0/bin/node",
+        "running: pid 15617 (node) executes /Users/demo/.nvm/versions/node/v25.8.0/bin/node",
+        "running: pid 15621 (node) executes /Users/demo/.nvm/versions/node/v25.8.0/lib/node_modules/@colbymchenry/codegraph/node_modules/@colbymchenry/codegraph-darwin-arm64/node",
+        "running: pid 15659 (node) executes /Users/demo/.nvm/versions/node/v25.8.0/lib/node_modules/@colbymchenry/codegraph/node_modules/@colbymchenry/codegraph-darwin-arm64/node",
+        "running: 44 more processes",
+        "hosts the pnpm runner devsweep uses for /Users/demo/Library/pnpm/store/v11; removing it would leave that store without a runner",
+        "global packages that disappear with it: @colbymchenry/codegraph, @higgsfield/cli, @openai/codex, @railway/cli, bun, pnpm, vercel",
+        "satisfies engines.node of 42 of 79 checkouts (informational)",
+        "bin/node last accessed 2026-12-14 (0 days ago; weak signal: macOS updates atime lazily)",
+        "default alias \".\" does not resolve to an installed version",
+        "pin files that resolve to no installed version: /Users/demo/Development/personal/commit-cli/projects/docs/.nvmrc (18), /Users/demo/Development/oss/stackkit-worktrees/access-plan/.node-version (24.22.2), /Users/demo/Development/oss/stackkit/.claude/worktrees/serene-leavitt-33b4e4/.node-version (22.12.0), /Users/demo/Development/oss/stackkit/.node-version (24.22.2)",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "4 hardlinked files (e.g. pnpm); their space is freed only when every link is removed",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "2c4f4d34c7330ed8",
+      "kind": "node_modules",
+      "path": "/Users/demo/Development/clinic/records-hub/.claude/worktrees/epic-einstein-762bef/apps/api/node_modules",
+      "bytes": 86016,
+      "reason": "owner idle 3 days, not in use",
+      "verdict": "safe",
+      "evidence": [
+        "owner worktree: /Users/demo/Development/clinic/records-hub/.claude/worktrees/epic-einstein-762bef",
+        "last activity 2026-12-10T20:59:20Z from logs/HEAD, idle 3 days",
+        "node_modules modified 2026-08-20T06:36:49Z",
+        "no running process has its cwd inside",
+        "regenerable: reinstall with the project's package manager",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "a0486f064e734331",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/oss/keyring/.claude/worktrees/musing-payne-5ce188",
+      "bytes": 3858432,
+      "reason": "broken worktree link",
+      "verdict": "needs_review",
+      "evidence": [
+        ".git file points at /Users/demo/Development/keyring/.git/worktrees/musing-payne-5ce188, which does not exist (main repo moved or metadata pruned?)",
+        "no main repo in the scanned roots registers this worktree; locate it, then run: git -C <main-repo> worktree repair /Users/demo/Development/oss/keyring/.claude/worktrees/musing-payne-5ce188",
+        "last activity unknown",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "3a0b025ebb4c7b48",
+      "kind": "node_modules",
+      "path": "/Users/demo/Development/personal/launchpad/node_modules",
+      "bytes": 203685888,
+      "reason": "owner in use by a running process",
+      "verdict": "keep",
+      "evidence": [
+        "owner repo: /Users/demo/Development/personal/launchpad",
+        "last activity 2026-12-12T21:34:52Z from logs/HEAD, idle 1 days",
+        "node_modules modified 2026-12-12T19:04:13Z",
+        "in use: pid 28140 (node) cwd /Users/demo/Development/personal/launchpad",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "c4d8c9f5a31699ef",
+      "kind": "node_modules",
+      "path": "/Users/demo/Development/personal/portfolio-site/node_modules",
+      "bytes": 267321344,
+      "reason": "used within the last 14 days",
+      "verdict": "keep",
+      "evidence": [
+        "owner repo: /Users/demo/Development/personal/portfolio-site",
+        "last activity 2026-12-12T20:58:01Z from logs/HEAD, idle 1 days",
+        "node_modules modified 2026-12-12T20:36:01Z",
+        "no running process has its cwd inside",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "f357324f844c6157",
+      "kind": "node_modules",
+      "path": "/Users/demo/Development/work/advisor-web-worktrees/presentation-dashboard/node_modules",
+      "bytes": 641589248,
+      "reason": "owner idle 4 days, not in use",
+      "verdict": "safe",
+      "evidence": [
+        "owner worktree: /Users/demo/Development/work/advisor-web-worktrees/presentation-dashboard",
+        "last activity 2026-12-10T17:33:51Z from logs/HEAD, idle 4 days",
+        "node_modules modified 2026-12-09T22:13:58Z",
+        "no running process has its cwd inside",
+        "regenerable: reinstall with the project's package manager",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "f3281f6dd5e7008e",
+      "kind": "node_modules",
+      "path": "/Users/demo/Development/work/orders-api-worktrees/captions/node_modules",
+      "bytes": 1800765440,
+      "reason": "owner idle 3 days, not in use",
+      "verdict": "safe",
+      "evidence": [
+        "owner worktree: /Users/demo/Development/work/orders-api-worktrees/captions",
+        "last activity 2026-12-10T21:51:15Z from logs/HEAD, idle 3 days",
+        "node_modules modified 2026-12-10T14:27:59Z",
+        "no running process has its cwd inside",
+        "regenerable: reinstall with the project's package manager",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "e8aaa20d6f53e73a",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/work/orders-api-worktrees/cr-1137",
+      "bytes": 39350272,
+      "reason": "clean, unlocked, unused, idle 25 days",
+      "verdict": "safe",
+      "evidence": [
+        "last activity 2026-11-19T03:39:39Z from logs/HEAD, idle 25 days",
+        "working tree clean",
+        "no running process has its cwd inside",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "271010b66543dc03",
+      "kind": "node_modules",
+      "path": "/Users/demo/Development/work/orders-api-worktrees/design-export/node_modules",
+      "bytes": 1799188480,
+      "reason": "owner idle 4 days, not in use",
+      "verdict": "safe",
+      "evidence": [
+        "owner worktree: /Users/demo/Development/work/orders-api-worktrees/design-export",
+        "last activity 2026-12-10T19:46:41Z from logs/HEAD, idle 4 days",
+        "node_modules modified 2026-12-10T13:24:38Z",
+        "no running process has its cwd inside",
+        "regenerable: reinstall with the project's package manager",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "dcde1766de6f4ab2",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/work/orders-api-worktrees/docs-bridge",
+      "bytes": 26537984,
+      "reason": "has uncommitted changes",
+      "verdict": "keep",
+      "evidence": [
+        "last activity 2026-11-19T03:39:39Z from logs/HEAD, idle 25 days",
+        "4 uncommitted changes",
+        "no running process has its cwd inside",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "f86910f3138d34da",
+      "kind": "node_modules",
+      "path": "/Users/demo/Development/work/orders-api-worktrees/export-response/node_modules",
+      "bytes": 1799114752,
+      "reason": "owner idle 3 days, not in use",
+      "verdict": "safe",
+      "evidence": [
+        "owner worktree: /Users/demo/Development/work/orders-api-worktrees/export-response",
+        "last activity 2026-12-11T14:32:51Z from logs/HEAD, idle 3 days",
+        "node_modules modified 2026-12-09T15:05:59Z",
+        "no running process has its cwd inside",
+        "regenerable: reinstall with the project's package manager",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "52b870794156b1ee",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/work/orders-api-worktrees/feat-just-joined",
+      "bytes": 480833536,
+      "reason": "clean, unlocked, unused, idle 25 days",
+      "verdict": "safe",
+      "evidence": [
+        "last activity 2026-11-19T03:39:39Z from logs/HEAD, idle 25 days",
+        "working tree clean",
+        "no running process has its cwd inside",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "9c8d02012cbfe46b",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/work/orders-api-worktrees/instant-task-id",
+      "bytes": 70123520,
+      "reason": "clean, unlocked, unused, idle 25 days",
+      "verdict": "safe",
+      "evidence": [
+        "last activity 2026-11-19T03:39:39Z from logs/HEAD, idle 25 days",
+        "working tree clean",
+        "no running process has its cwd inside",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "113881c1d509a327",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/work/orders-api-worktrees/late-save-fix",
+      "bytes": 99856384,
+      "reason": "clean, unlocked, unused, idle 6 days",
+      "verdict": "safe",
+      "evidence": [
+        "last activity 2026-12-08T15:33:20Z from logs/HEAD, idle 6 days",
+        "working tree clean",
+        "no running process has its cwd inside",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "2afc8465314cbfdc",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/work/orders-api-worktrees/onboarding-flow",
+      "bytes": 105103360,
+      "reason": "recent activity (less than 3 days idle)",
+      "verdict": "keep",
+      "evidence": [
+        "last activity 2026-12-14T19:36:31Z from logs/HEAD, idle 0 days",
+        "working tree clean",
+        "no running process has its cwd inside",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "41d1df59a828e407",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/work/orders-api-worktrees/prod-push",
+      "bytes": 102531072,
+      "reason": "clean, unlocked, unused, idle 4 days",
+      "verdict": "safe",
+      "evidence": [
+        "last activity 2026-12-10T13:42:07Z from logs/HEAD, idle 4 days",
+        "working tree clean",
+        "no running process has its cwd inside",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "00aba17809cad42b",
+      "kind": "worktree",
+      "path": "/Users/demo/Development/work/orders-api/.claude/worktrees/bold-kilby-a32b64",
+      "bytes": 105070592,
+      "reason": "in use by a running process",
+      "verdict": "keep",
+      "evidence": [
+        "last activity 2026-12-14T15:38:33Z from HEAD, idle 0 days",
+        "working tree clean",
+        "in use: pid 47058 (disclaimer) cwd /Users/demo/Development/work/orders-api/.claude/worktrees/bold-kilby-a32b64",
+        "in use: pid 47059 (claude) cwd /Users/demo/Development/work/orders-api/.claude/worktrees/bold-kilby-a32b64",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "07f1e13b6bb74077",
+      "kind": "cache",
+      "path": "/Users/demo/Library/Caches/Homebrew",
+      "bytes": 44544000,
+      "reason": "homebrew cache",
+      "verdict": "safe",
+      "evidence": [
+        "homebrew cache; regenerated on demand",
+        "preferred cleanup: brew cleanup --prune=all",
+        "bytes are unique allocated blocks; each inode is counted once across the scan",
+        "APFS clones share blocks invisibly, so actual freed space may be lower"
+      ]
+    },
+    {
+      "id": "03c820a64030b906",
+      "kind": "cache",
+      "path": "/Users/demo/Library/Developer/Xcode/DerivedData",
+      "bytes": 0,
+      "reason": "xcode cache",
+      "verdict": "safe",
+      "evidence": [
+        "xcode cache; regenerated on demand",
+        "Xcode rebuilds DerivedData on the next build; close Xcode first"
+      ]
+    },
+    {
+      "id": "f772091d8f55f6f3",
+      "kind": "pnpm_store",
+      "path": "/Users/demo/Library/pnpm/store/v10",
+      "bytes": 0,
+      "reason": "prunable with pnpm 10.33.0",
+      "verdict": "safe",
+      "evidence": [
+        "last write 2026-12-14 (0 days ago, newest entry inside the store)",
+        "pinned by 30 checkouts (repos and worktrees whose package.json packageManager major maps here through the discovered runners)",
+        "runner: /Users/demo/.nvm/versions/node/v20.19.4/bin/pnpm 10.33.0 (its `store path` is this directory)",
+        "action: /Users/demo/.nvm/versions/node/v20.19.4/bin/pnpm store prune, run from the home directory",
+        "reclaim unknown (APFS clones): bytes not estimated; prune removes only packages that no project references",
+        "warning: pnpm 10 prune may empty this store when node_modules are APFS clones; installed projects keep working, but the next pnpm install in the 30 pinned checkouts re-downloads everything"
+      ],
+      "runner": {
+        "exec": "/Users/demo/.nvm/versions/node/v20.19.4/bin/pnpm",
+        "version": "10.33.0",
+        "corepack": false,
+        "active": false,
+        "store_path": "/Users/demo/Library/pnpm/store/v10"
+      }
+    },
+    {
+      "id": "729da85ac31314c5",
+      "kind": "pnpm_store",
+      "path": "/Users/demo/Library/pnpm/store/v11",
+      "bytes": 0,
+      "reason": "prunable with pnpm 11.7.0",
+      "verdict": "safe",
+      "evidence": [
+        "last write 2026-12-14 (0 days ago, newest entry inside the store)",
+        "pinned by 19 checkouts (repos and worktrees whose package.json packageManager major maps here through the discovered runners)",
+        "runner: /Users/demo/.nvm/versions/node/v25.8.0/bin/pnpm 11.7.0 (its `store path` is this directory)",
+        "action: /Users/demo/.nvm/versions/node/v25.8.0/bin/pnpm store prune, run from the home directory",
+        "reclaim unknown (APFS clones): bytes not estimated; prune removes only packages that no project references"
+      ],
+      "runner": {
+        "exec": "/Users/demo/.nvm/versions/node/v25.8.0/bin/pnpm",
+        "version": "11.7.0",
+        "corepack": false,
+        "active": true,
+        "store_path": "/Users/demo/Library/pnpm/store/v11"
+      }
+    },
+    {
+      "id": "73da142c720804e4",
+      "kind": "pnpm_store",
+      "path": "/Users/demo/Library/pnpm/store/v3",
+      "bytes": 0,
+      "reason": "prunable with pnpm 9.15.0",
+      "verdict": "safe",
+      "evidence": [
+        "last write 2026-12-14 (0 days ago, newest entry inside the store)",
+        "pinned by 25 checkouts (repos and worktrees whose package.json packageManager major maps here through the discovered runners)",
+        "runner: /Users/demo/.nvm/versions/node/v20.19.4/bin/corepack pnpm@9.15.0 (its `store path` is this directory)",
+        "action: /Users/demo/.nvm/versions/node/v20.19.4/bin/corepack pnpm@9.15.0 store prune, run from the home directory",
+        "reclaim unknown (APFS clones): bytes not estimated; prune removes only packages that no project references",
+        "warning: pnpm 9 prune may empty this store when node_modules are APFS clones; installed projects keep working, but the next pnpm install in the 25 pinned checkouts re-downloads everything"
+      ],
+      "runner": {
+        "exec": "/Users/demo/.nvm/versions/node/v20.19.4/bin/corepack",
+        "version": "9.15.0",
+        "corepack": true,
+        "active": false,
+        "store_path": "/Users/demo/Library/pnpm/store/v3"
+      }
+    }
+  ],
+  "totals": {
+    "reclaimable_bytes": 10399707136,
+    "by_kind": {
+      "worktree": 792694784,
+      "node_modules": 6040743936,
+      "cache": 2965942272,
+      "pnpm_store": 0,
+      "nvm_node": 600326144
+    }
+  },
+  "errors": []
+}
