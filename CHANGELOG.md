@@ -15,6 +15,13 @@ CLI 0.1 to 0.5 map to 0.1.0 to 0.5.0, and 0.5.0 also contains the first version
 of the macOS app and the client contract. 0.5.0 is the baseline the release
 pipeline counts from, and these sections have no git tags.
 
+## [0.6.1](https://github.com/isaacismaelx14/devsweep/compare/v0.6.0...v0.6.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **packaging:** drop unsupported conflicts_with from the cask ([6f924a9](https://github.com/isaacismaelx14/devsweep/commit/6f924a9c6f4ab5fd1d3aa0e36d1eb967ee28ea27))
+
 ## [0.6.0](https://github.com/isaacismaelx14/devsweep/compare/v0.5.0...v0.6.0) (2026-12-15)
 
 
