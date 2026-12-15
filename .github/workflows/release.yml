@@ -1,0 +1,345 @@
+name: Release
+
+# Merging the release pull request that release-please keeps up to date creates
+# the tag and a DRAFT GitHub release. Tags made with GITHUB_TOKEN do not start
+# other workflows, so the build and publish jobs live in this same workflow and
+# run when release-please reports that it made a release. The release stays a
+# draft until every asset is uploaded, and the build job publishes it as its last
+# step, so "releases/latest" never points at a release without its files.
+#
+# workflow_dispatch rebuilds the assets of an existing release (for example
+# after fixing a signing secret). See docs/releasing.md.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to rebuild, e.g. v0.6.0"
+        required: true
+
+# Two release runs must never publish at the same time.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+# Each job asks for what it needs.
+permissions: {}
+
+jobs:
+  release-please:
+    name: Release pull request
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
+        id: release
+        with:
+          # Optional RELEASE_PLEASE_TOKEN (a personal access token) makes CI run
+          # on the release PR. Pull requests opened with GITHUB_TOKEN do not
+          # trigger workflows.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  build:
+    name: Build and publish
+    needs: release-please
+    # Runs for a release release-please just made, or for a manual rebuild.
+    if: ${{ !cancelled() && (needs.release-please.outputs.release_created == 'true' || github.event_name == 'workflow_dispatch') }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.release-please.outputs.tag_name || inputs.tag }}
+      # Secrets are given only to the steps that use them, below.
+    steps:
+      - name: Check the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$TAG' is not a release tag like v0.6.0"
+            exit 1
+          fi
+          # The release is a draft until the last step; `gh release view` finds drafts too.
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null \
+            || { echo "::error::There is no GitHub release for $TAG"; exit 1; }
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.TAG }}
+          # The build number is the commit count, which needs the full history.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Version and build number
+        run: |
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+          # Sparkle compares CFBundleVersion, so it must only ever grow: the
+          # number of commits on the tagged history does, and is the same every
+          # time the same tag is rebuilt.
+          echo "BUILD_NUMBER=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: latest-stable
+
+      - name: Test
+        run: |
+          go test ./...
+          swift test --package-path app/macos/DevsweepKit
+
+      - name: Choose the signing tier
+        env:
+          # Booleans only: this step never sees the secrets themselves.
+          HAS_DEVELOPER_ID: ${{ secrets.DEVELOPER_ID_P12 != '' }}
+          HAS_CODESIGN: ${{ secrets.CODESIGN_P12 != '' }}
+          HAS_NOTARY: ${{ secrets.NOTARY_APPLE_ID != '' && secrets.NOTARY_PASSWORD != '' && secrets.NOTARY_TEAM_ID != '' }}
+        run: |
+          if [[ "$HAS_DEVELOPER_ID" == true && "$HAS_NOTARY" == true ]]; then
+            echo "SIGN_TIER=notarized" >> "$GITHUB_ENV"
+          elif [[ "$HAS_DEVELOPER_ID" == true || "$HAS_CODESIGN" == true ]]; then
+            echo "SIGN_TIER=signed" >> "$GITHUB_ENV"
+          else
+            # An ad-hoc signature changes every release (Full Disk Access is asked
+            # for again after each update) and could not load Sparkle under the
+            # hardened runtime without weakening it. Nothing ad hoc is published.
+            echo "::error::No signing certificate secret is set (CODESIGN_P12 or DEVELOPER_ID_P12), and releases are never published ad hoc. See docs/releasing.md."
+            exit 1
+          fi
+
+      - name: Import the signing certificate
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          CODESIGN_P12: ${{ secrets.CODESIGN_P12 }}
+          CODESIGN_P12_PASSWORD: ${{ secrets.CODESIGN_P12_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          if [[ -n "$DEVELOPER_ID_P12" ]]; then
+            P12="$DEVELOPER_ID_P12" P12_PASSWORD="$DEVELOPER_ID_P12_PASSWORD" WANT="Developer ID Application"
+          else
+            P12="$CODESIGN_P12" P12_PASSWORD="$CODESIGN_P12_PASSWORD" WANT="Apple Development"
+          fi
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+          # The SHA-1 identifies the certificate unambiguously. Prefer the kind we
+          # expect, and fall back to whatever identity the .p12 carried.
+          pick() { security find-identity -p codesigning "$@" "$KEYCHAIN" | awk -v want="$WANT" 'index($0, want) { print $2; exit }'; }
+          IDENTITY="$(pick -v)"
+          [[ -n "$IDENTITY" ]] || IDENTITY="$(pick)"
+          [[ -n "$IDENTITY" ]] || IDENTITY="$(security find-identity -p codesigning "$KEYCHAIN" | awk '/^ +[0-9]+\) / { print $2; exit }')"
+          if [[ -z "$IDENTITY" ]]; then
+            echo "::error::No code signing identity found in the .p12"
+            exit 1
+          fi
+          echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          echo "SIGN_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+          # Developer ID needs Apple's secure timestamp to be notarized.
+          if [[ -n "$DEVELOPER_ID_P12" ]]; then echo "SIGN_TIMESTAMP=1" >> "$GITHUB_ENV"; fi
+
+      - name: Check the Sparkle key
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$SPARKLE_PRIVATE_KEY" ]]; then
+            echo "::error::The SPARKLE_PRIVATE_KEY secret is missing, so the update feed cannot be signed. See docs/releasing.md."
+            exit 1
+          fi
+          # Fetch Sparkle (and its sign_update tool) without building anything.
+          swift package resolve --package-path app/macos/Devsweep
+          # Fails, without printing the key, if the secret is not the pair of the committed public key.
+          scripts/check-sparkle-key.sh app/macos/Devsweep/.build/artifacts/sparkle/Sparkle/bin/sign_update
+
+      - name: Build the app
+        run: |
+          export DEVSWEEP_VERSION="$VERSION" DEVSWEEP_BUILD="$BUILD_NUMBER" DEVSWEEP_RELEASE=1
+          export DEVSWEEP_SIGN_IDENTITY="$SIGN_IDENTITY" DEVSWEEP_SIGN_KEYCHAIN="$SIGN_KEYCHAIN"
+          export DEVSWEEP_SIGN_TIMESTAMP="${SIGN_TIMESTAMP:-0}"
+          app/macos/build.sh
+
+      - name: Check the app is not weakened
+        run: |
+          APP=app/macos/build/Devsweep.app
+          # Library validation may only ever be disabled for local ad-hoc builds.
+          if codesign -d --entitlements :- "$APP" 2>/dev/null | grep -q 'disable-library-validation'; then
+            echo "::error::The signed app disables library validation; refusing to publish it."
+            exit 1
+          fi
+          if codesign -dv "$APP" 2>&1 | grep -q 'TeamIdentifier=not set'; then
+            echo "::error::The signed app has no team identifier; refusing to publish it."
+            exit 1
+          fi
+          codesign -dv "$APP" 2>&1 | grep -q 'flags=.*runtime' \
+            || { echo "::error::The signed app does not use the hardened runtime."; exit 1; }
+
+      - name: Notarize the app
+        if: env.SIGN_TIER == 'notarized'
+        env:
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          NOTARY_KEYCHAIN: ${{ env.SIGN_KEYCHAIN }}
+        run: |
+          ditto -c -k --keepParent app/macos/build/Devsweep.app "$RUNNER_TEMP/Devsweep-notarize.zip"
+          scripts/notarize.sh "$RUNNER_TEMP/Devsweep-notarize.zip" app/macos/build/Devsweep.app
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          export SIGN_IDENTITY SIGN_KEYCHAIN SIGN_TIMESTAMP="${SIGN_TIMESTAMP:-0}"
+          DIST=dist scripts/package-release.sh cli zip dmg
+
+      - name: Notarize the disk image
+        if: env.SIGN_TIER == 'notarized'
+        env:
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          NOTARY_KEYCHAIN: ${{ env.SIGN_KEYCHAIN }}
+        run: |
+          DMG="dist/Devsweep-$VERSION.dmg"
+          codesign --force --sign "$SIGN_IDENTITY" --keychain "$SIGN_KEYCHAIN" --timestamp "$DMG"
+          scripts/notarize.sh "$DMG"
+
+      - name: Checksums
+        run: DIST=dist scripts/package-release.sh checksums
+
+      - name: Build the update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          # Installed copies read appcast.xml from the latest release. The notes
+          # shown in the updater are the release notes, minus the install section.
+          FEED="$RUNNER_TEMP/feed"
+          mkdir -p "$FEED"
+          cp "dist/Devsweep-$VERSION.zip" "$FEED/"
+          gh release view "$TAG" --json body --jq .body \
+            | awk '/<!-- devsweep-install-notes -->/ { exit } { print }' > "$FEED/Devsweep-$VERSION.md"
+          printf '%s' "$SPARKLE_PRIVATE_KEY" | app/macos/Devsweep/.build/artifacts/sparkle/Sparkle/bin/generate_appcast \
+            --ed-key-file - \
+            --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/" \
+            --link "https://github.com/$GITHUB_REPOSITORY" \
+            --embed-release-notes \
+            "$FEED"
+          # The feed must name this build and carry a signature, or no one can update.
+          grep -q "<sparkle:version>$BUILD_NUMBER</sparkle:version>" "$FEED/appcast.xml" \
+            || { echo "::error::appcast.xml does not list build $BUILD_NUMBER"; exit 1; }
+          grep -q 'sparkle:edSignature=' "$FEED/appcast.xml" \
+            || { echo "::error::appcast.xml has no EdDSA signature"; exit 1; }
+          cp "$FEED/appcast.xml" dist/appcast.xml
+
+      - name: Write the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Keep what release-please wrote (the changelog) and add the install
+          # section after it. Rebuilding a release replaces the old section.
+          gh release view "$TAG" --json body --jq .body \
+            | awk '/<!-- devsweep-install-notes -->/ { exit } { print }' > "$RUNNER_TEMP/notes.md"
+          printf '\n' >> "$RUNNER_TEMP/notes.md"
+          scripts/release-notes.sh "$VERSION" "$SIGN_TIER" >> "$RUNNER_TEMP/notes.md"
+          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+
+      - name: Upload the assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/* --clobber
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Last step: only now does the release leave draft, so "latest" always has its assets.
+          # It becomes the repository's latest release only when it is the highest
+          # published version, so rebuilding an old tag never moves "latest" backwards.
+          HIGHEST="$( { gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName,isDraft,isPrerelease \
+              --jq '.[] | select(.isDraft | not) | select(.isPrerelease | not) | .tagName'; echo "$TAG"; } \
+            | sort -V | tail -n1)"
+          if [[ "$HIGHEST" == "$TAG" ]]; then LATEST=--latest; else LATEST=--latest=false; fi
+          gh release edit "$TAG" --draft=false "$LATEST"
+
+  homebrew:
+    name: Update the Homebrew tap
+    needs: [release-please, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.release-please.outputs.tag_name || inputs.tag }}
+    steps:
+      - name: Decide whether to update the tap
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+        run: |
+          if [[ "$HAS_TAP_TOKEN" != true ]]; then
+            echo "::notice::HOMEBREW_TAP_TOKEN is not set, so the Homebrew tap was not updated. See docs/releasing.md."
+            echo "update=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The tap always tracks the latest published release, so rebuilding an
+          # old tag must not move it back.
+          LATEST="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          if [[ "$LATEST" != "$TAG" ]]; then
+            echo "::notice::$TAG is not the latest release ($LATEST is), so the Homebrew tap was left alone."
+            echo "update=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "update=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.gate.outputs.update == 'true'
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.gate.outputs.update == 'true'
+        with:
+          repository: isaacismaelx14/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - name: Render and push the formula and cask
+        if: steps.gate.outputs.update == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${TAG#v}"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern checksums.txt --dir "$RUNNER_TEMP"
+          scripts/render-homebrew.sh "$VERSION" "$RUNNER_TEMP/checksums.txt" tap
+          cd tap
+          if [[ -z "$(git status --porcelain)" ]]; then
+            echo "The tap already has $VERSION."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/devsweep.rb Casks/devsweep-app.rb
+          git commit -m "chore: update devsweep to $VERSION"
+          git push
