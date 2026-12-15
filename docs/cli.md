@@ -4,10 +4,12 @@ The full reference for the `devsweep` command line tool: commands, flags, exit c
 
 devsweep is a macOS CLI that finds developer junk you can safely reclaim: stale git worktrees, `node_modules`, tool caches, pnpm store versions and stale nvm Node versions.
 
-There are two commands:
+There are two commands that work on your files:
 
 - **`scan`** is read-only. It never deletes, moves, or modifies anything on disk. Even `git status` runs with optional locks disabled, so the index is never rewritten.
 - **`apply`** reclaims space from a saved scan plan. It is a dry run unless you pass `--yes`.
+
+Two more are about the tool itself: **`version`** and **`update`**.
 
 ## Usage
 
@@ -26,7 +28,13 @@ devsweep apply --plan plan.json ID...           # dry run: reports what it WOULD
 devsweep apply --plan plan.json --all-safe      # dry run over every safe candidate
 devsweep apply --plan plan.json --yes ID...     # actually reclaim
 devsweep apply --plan plan.json --yes --json --all-safe   # NDJSON progress events
+
+devsweep version                                # prints "devsweep 0.6.0"; also --version
+devsweep update --check                         # is there a newer release?
+devsweep update                                 # install it
 ```
+
+Release builds report their release version. A build made with `go build` and no flags reports `dev`. The release process injects the version with `-ldflags "-X github.com/isaacismaelx14/devsweep/internal/version.Version=X.Y.Z"`.
 
 ### `scan` exit codes
 
@@ -47,6 +55,40 @@ When several conditions hold, the highest code wins: 4, then 3, then 2.
 | 2 | At least one candidate was skipped: its state changed, a pnpm runner no longer reports the store path, it is no longer safe, its ID is not in the plan, the plan entry was tampered with, a guard refused it, the tool is missing, or uv is locked. |
 | 3 | The OS denied access while checking a candidate |
 | 4 | At least one candidate failed during execution, for example because git refused to remove the worktree |
+
+## `update`
+
+`devsweep update` replaces the running executable with the latest GitHub release. `devsweep update --check` only reports whether one exists, and never installs.
+
+How it behaves depends on how this copy was installed, which it works out from the executable's path without running `brew`:
+
+| Installed as | `update` does |
+|---|---|
+| Inside `Devsweep.app/Contents/Helpers`, or a link to it | Says the Devsweep app updates it. Exit 0. Nothing is downloaded. |
+| A Homebrew formula (the path resolves into a `Cellar`) | Prints `brew upgrade devsweep`. Exit 0. |
+| The Homebrew cask's linked binary (a Homebrew `bin` link into the app) | Prints `brew upgrade --cask devsweep-app`. Exit 0. |
+| Anything else (`install.sh`, a tarball) | Downloads `devsweep_<version>_darwin_<arch>.tar.gz` and `checksums.txt` from the release, compares the tarball's sha256 with `checksums.txt` (from the same release, over HTTPS: it detects corrupt or truncated downloads, it is not a signature), then replaces the executable: a temp file in the same directory, `chmod`, `rename`. A checksum mismatch, a missing entry or a missing asset changes nothing. |
+
+If the executable is reached through a symlink, the file the link points to is replaced and the link is kept. A development build (`dev`) refuses to update. When the project has no release yet, both commands say so and exit 0.
+
+### `update` exit codes
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Updated, already up to date, no release yet, or the copy is updated by Homebrew or the app |
+| 1 | Usage error, or a development build asked to update |
+| 4 | The check or the update failed (network, checksum mismatch, no permission to replace the file). The installed binary is unchanged. |
+
+### The update notice
+
+After a `scan` that prints its table, `devsweep` may print one line to stderr when a newer release exists. It is deliberately hard to trigger:
+
+- at most once every 24 hours; a failed check counts, so being offline does not add a delay to every run, and the result is cached in `~/Library/Caches/devsweep/update-check.json`;
+- only when stderr is a terminal, and never with `--json`, so scripts and the app never see it;
+- never during `apply`, and never for development builds or copies inside the app;
+- with a timeout of about 2 seconds, and silent on any failure.
+
+Set `DEVSWEEP_NO_UPDATE_CHECK=1` to turn it off. The README's Privacy section lists every network request.
 
 ## `apply`
 
@@ -224,15 +266,19 @@ internal/cleanup/        domain: Candidate, verdicts, pure classification rules 
 internal/scan/           use case: walks roots, orchestrates ports (ports.go), returns a Plan;
                          Classify re-classifies one path with the same pipeline
 internal/apply/          use case: re-verifies and reclaims plan candidates (Classifier/Executor ports)
+internal/update/         use case: self-update. Version comparison, install detection, checksum and
+                         archive handling behind Source/Replacer/Cache ports
+internal/version/        the build version, injected with -ldflags
 internal/adapters/fsys/     read-only filesystem and inode-deduplicating sizer
 internal/adapters/gitrepo/  git metadata reader and read-only git status
 internal/adapters/procs/    lsof-based lister of process cwds and executables
 internal/adapters/pnpmrun/  finds offline pnpm runners and asks each for its store path
 internal/adapters/nodeenv/  resolves the node on PATH
 internal/adapters/command/  external command port shared by adapters
+internal/adapters/updates/  net/http GitHub releases source, atomic executable replacer, update-check cache
 internal/adapters/reclaim/  the only code that removes anything; commands go through a Runner port
 internal/adapters/cli/      flag parsing, JSON contract, NDJSON events, human output
 internal/testgit/        helpers that build real, isolated git repos in tests
 ```
 
-The standard library is the only dependency. Run the tests with `go test ./...`, or `go test -short ./...` to skip the test that runs the real `lsof`.
+The standard library is the only dependency, `net/http` included. Run the tests with `go test ./...`, or `go test -short ./...` to skip the test that runs the real `lsof`.

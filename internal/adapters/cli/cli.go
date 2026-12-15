@@ -44,6 +44,13 @@ type Env struct {
 	Applier Applier
 	Stdout  io.Writer
 	Stderr  io.Writer
+	// Version is the build version ("dev" when empty).
+	Version string
+	// Updates is nil when self-update is not wired in.
+	Updates Updates
+	// StderrIsTTY and NoUpdateCheck gate the passive update notice.
+	StderrIsTTY   bool
+	NoUpdateCheck bool
 }
 
 const usage = `devsweep finds developer junk that is safe to reclaim.
@@ -51,6 +58,8 @@ const usage = `devsweep finds developer junk that is safe to reclaim.
 Usage:
   devsweep scan [--root PATH ...] [--json] [--min-idle-days N]
   devsweep apply --plan PATH [--yes] [--json] (ID... | --all-safe)
+  devsweep update [--check]
+  devsweep version
   devsweep help
 
 Flags for scan (read-only):
@@ -67,10 +76,20 @@ Flags for apply (dry run unless --yes):
   --yes                actually remove; without it nothing is changed
   --json               stream NDJSON events (start, candidate, done)
 
+Flags for update:
+  --check              only report whether a newer release exists
+                       (set DEVSWEEP_NO_UPDATE_CHECK=1 to silence the occasional
+                       "new version available" notice after scan)
+
+update compares a download's sha256 with the release's checksums.txt, which
+protects against corrupt or truncated downloads. It is served from the same
+GitHub release over HTTPS and is not a signature.
+
 Exit codes:
   scan:  0 ok, 1 usage error, 3 permission errors encountered (partial results printed)
   apply: 0 all handled, 1 usage error, 2 some skipped (state changed, no longer safe,
          unknown id), 3 permission error, 4 some failed during execution
+  update: 0 ok (or updated by Homebrew or the app), 1 development build, 4 failed
 `
 
 // Run executes the CLI and returns the process exit code.
@@ -87,6 +106,10 @@ func Run(args []string, env Env) int {
 		return runScan(args[1:], env)
 	case "apply":
 		return runApply(args[1:], env)
+	case "update":
+		return runUpdate(args[1:], env)
+	case "version", "--version":
+		return runVersion(env)
 	}
 	fmt.Fprintf(env.Stderr, "devsweep: unknown command %q\n\n%s", args[0], usage)
 	return ExitUsage
@@ -159,6 +182,7 @@ func runScan(args []string, env Env) int {
 		}
 	} else {
 		writeTable(env.Stdout, plan, env.Home)
+		passiveNotice(env)
 	}
 	if plan.HasPermissionErrors() {
 		return ExitPermission
