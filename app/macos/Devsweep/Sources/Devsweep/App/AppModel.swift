@@ -47,6 +47,7 @@ final class AppModel {
     let store: SweepStore
     let settings: AppSettings
     let notifier = Notifier()
+    let updates: UpdateController
 
     var sidebar: SidebarItem? = .overview
     var inspectedID: Candidate.ID?
@@ -77,6 +78,8 @@ final class AppModel {
             planDirectory = URL.applicationSupportDirectory.appending(path: "Devsweep")
         }
         store = SweepStore(engine: engine, planStore: PlanStore(directory: planDirectory))
+        // Demo mode never reaches the network, so it gets the updater that does nothing.
+        updates = UpdateController(updater: mode.isDemo ? NoUpdater() : SparkleUpdater())
 
         if !mode.isDemo { store.loadCached() }
         if let scene = mode.scene {

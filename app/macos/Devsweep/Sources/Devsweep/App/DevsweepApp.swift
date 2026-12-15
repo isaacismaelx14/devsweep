@@ -22,6 +22,10 @@ struct DevsweepApp: App {
         .defaultSize(width: 1240, height: 780)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { model.updates.checkNow() }
+                    .disabled(!model.updates.canCheck)
+            }
             CommandGroup(after: .newItem) {
                 Button("Scan Now") { model.scan() }
                     .keyboardShortcut("r")

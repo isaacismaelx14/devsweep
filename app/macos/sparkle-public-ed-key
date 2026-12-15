@@ -1,0 +1,5 @@
+# Sparkle EdDSA PUBLIC key, embedded in Info.plist as SUPublicEDKey by build.sh.
+#
+# The private half lives in the maintainer's login keychain (account
+# "devsweep") and in the SPARKLE_PRIVATE_KEY secret. See docs/releasing.md.
+uH7lc/HPcaeiT1W7xJN2cS9WLAFNWU7IGM7OxSinhw0=

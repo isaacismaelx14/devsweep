@@ -8,6 +8,7 @@ struct SettingsView: View {
 
     var body: some View {
         @Bindable var settings = model.settings
+        @Bindable var updates = model.updates
         Form {
             Section {
                 List(selection: $selectedRoot) {
@@ -47,6 +48,18 @@ struct SettingsView: View {
                 Text("Background")
             } footer: {
                 Text("Background scans only look and notify you when there is more than \(ByteCount.string(NotificationText.backgroundThreshold)) to reclaim. Cleaning always needs you.")
+            }
+
+            Section {
+                Toggle("Automatically check for updates", isOn: $updates.automaticChecks)
+                    .disabled(!updates.canCheck)
+                Button("Check for Updates…") { updates.checkNow() }
+                    .secondaryActionStyle()
+                    .disabled(!updates.canCheck)
+            } header: {
+                Text("Updates")
+            } footer: {
+                Text("Checking asks github.com for a small feed file. Nothing is sent about you or your files, and updates install only when you agree.")
             }
 
             Section("General") {
