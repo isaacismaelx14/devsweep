@@ -42,7 +42,13 @@ In scope:
   version string or a file devsweep reads.
 - The app sending `apply --yes` for anything the person did not confirm, or for
   an item that did not pass the dry run.
-- Any network traffic from devsweep itself.
+- Any network traffic from devsweep other than the update checks listed under
+  Privacy in the [README](README.md#privacy), or an update that installs
+  a file whose sha256 does not match `checksums.txt`, or an app update that
+  fails Sparkle's signature check. The sha256 check only guards against corrupt
+  or truncated downloads: `checksums.txt` comes from the same GitHub release, so
+  it is not protection against a compromised release, and the CLI tarballs are
+  not signed.
 
 Out of scope:
 

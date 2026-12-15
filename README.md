@@ -82,7 +82,8 @@ evidence behind it. Only `safe` candidates can be cleaned.
 - macOS. The CLI uses Darwin-specific file system calls and currently builds
   only for macOS.
 - The app needs macOS 26 or later on Apple silicon, and Xcode 26 or later to
-  build it. It has no third-party dependencies.
+  build it. Its only third-party dependency is [Sparkle](https://sparkle-project.org),
+  which updates the app. The command line tool has none.
 - Go, at the version in [`go.mod`](go.mod), to build the CLI. The standard
   library is its only dependency.
 - `git` and `lsof`, which macOS provides. If `lsof` fails, nothing can be
@@ -90,9 +91,64 @@ evidence behind it. Only `safe` candidates can be cleaned.
 
 ## Install
 
-There are no prebuilt releases yet. Build from source.
+Pick one. All of them install the same release.
 
-### Build the app
+| You want | Use |
+|---|---|
+| The command line tool only | `brew install isaacismaelx14/tap/devsweep`, or `install.sh` |
+| The app, and the command line tool with it | `brew install --cask isaacismaelx14/tap/devsweep-app`, or `install.sh --app` |
+| To build it yourself | [Build from source](#build-from-source) |
+
+The app needs macOS 26 or later on Apple silicon. The command line tool runs on
+any Mac, Apple silicon or Intel.
+
+### Homebrew
+
+```sh
+# The command line tool only
+brew install isaacismaelx14/tap/devsweep
+
+# The app, with its command line tool linked as `devsweep`
+brew install --cask isaacismaelx14/tap/devsweep-app
+```
+
+The formula and the cask conflict, because both provide the `devsweep`
+command: install one. The cask installs `Devsweep.app` and links the CLI bundled
+inside it, so you get both.
+
+### install.sh
+
+For people without Homebrew. It downloads over HTTPS only and compares every
+download with the release's `checksums.txt`, installing nothing if they differ.
+That check guards against a corrupt or truncated download. `checksums.txt` comes
+from the same GitHub release, so it is not a signature and does not protect
+against a compromised release; the app's own updates are the ones that carry
+a signature (Sparkle's EdDSA).
+
+```sh
+# The command line tool, to ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/isaacismaelx14/devsweep/main/install.sh | sh
+
+# The app, to /Applications, with its CLI linked into ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/isaacismaelx14/devsweep/main/install.sh | sh -s -- --app
+```
+
+It asks for administrator rights only if `/Applications` is not writable by
+your user, and says so first. Pass `--version X.Y.Z` to pick a release.
+Read the script first if you like; it is short.
+
+### Opening an app that is not notarized
+
+When a release is signed with a Developer ID certificate and notarized, the app
+opens normally. When it is not, the release notes say so, and the first time
+you open a copy from the DMG macOS says it cannot verify Devsweep: open
+**System Settings > Privacy & Security**, scroll down and click **Open
+Anyway**. You do this once. `install.sh` does not trigger the warning, because
+curl does not mark its downloads as coming from the internet. Homebrew casks do
+get that mark, so an un-notarized release needs **Open Anyway** after a cask
+install too. Updates that the app installs itself do not ask again.
+
+### Build from source
 
 ```sh
 git clone https://github.com/isaacismaelx14/devsweep.git
@@ -103,24 +159,42 @@ open app/macos/build/Devsweep.app
 
 `build.sh` compiles the Go CLI, builds the SwiftUI app, generates the icon and
 assembles `app/macos/build/Devsweep.app` with the CLI at
-`Contents/Helpers/devsweep`. It signs the helper and then the app with the
-hardened runtime, and verifies the result.
+`Contents/Helpers/devsweep` and Sparkle in `Contents/Frameworks`. It signs
+everything with the hardened runtime, and verifies the result.
 
 The signing identity comes from `DEVSWEEP_SIGN_IDENTITY`. Its default is the
 maintainer's own Apple Development certificate, so on your machine set it to
 your own identity, or to `-` for an ad-hoc signature as above. macOS ties
 privacy grants to the signature, so with an ad-hoc signature it may ask for
-Full Disk Access again after a rebuild.
+Full Disk Access again after a rebuild. A build from source has no update feed
+key, so it does not update itself.
 
 See [`app/macos/README.md`](app/macos/README.md) for the bundle layout, demo
 mode and the app's architecture.
 
-### Build the CLI
+To build just the command line tool:
 
 ```sh
 go build ./cmd/devsweep
 ./devsweep scan
 ```
+
+### Updates
+
+| Installed with | How it updates |
+|---|---|
+| The app (DMG, cask or `install.sh --app`) | The app asks once, on its second launch, whether it may check for updates, then offers new versions. **Devsweep > Check for Updates...** and **Settings > Updates** check on demand. |
+| Homebrew formula | `brew upgrade devsweep` |
+| Homebrew cask | `brew upgrade --cask devsweep-app`, or let the app update itself |
+| `install.sh` or a release tarball | `devsweep update` |
+
+`devsweep update --check` only reports whether a newer release exists.
+`devsweep update` downloads the tarball for your Mac, compares its sha256 with
+the release's `checksums.txt` (an integrity check against corrupt or truncated
+downloads, from the same release and not a signature), and replaces the binary
+in one atomic rename. On a mismatch it changes nothing. If the CLI is the copy inside
+the app, or one Homebrew manages, it tells you what to run instead and does
+nothing itself.
 
 ### Full Disk Access
 
@@ -176,6 +250,10 @@ devsweep scan --json > plan.json                # the plan, as one JSON document
 devsweep apply --plan plan.json ID...           # dry run: reports what it would do
 devsweep apply --plan plan.json --all-safe      # dry run over every safe candidate
 devsweep apply --plan plan.json --yes ID...     # actually reclaim
+
+devsweep version                                # also: devsweep --version
+devsweep update --check                         # is there a newer release?
+devsweep update                                 # install it (standalone installs only)
 ```
 
 `scan` exits 3 when the OS denied a path, and still prints partial results.
@@ -238,14 +316,32 @@ The full rules are in [docs/cli.md](docs/cli.md#safety-rules).
 
 ## Privacy
 
-Nothing leaves your machine. Devsweep has no accounts, no analytics and no
-server.
+Devsweep has no accounts, no analytics and no server of its own. It reads your
+disk and removes what you confirm; it never uploads anything about your files.
 
-- The CLI has no network code. Its only dependency is the Go standard library,
-  and `go list -deps ./...` (with and without `-test`) pulls in no `net`
-  package and no `crypto/tls`.
-- The app has no network code either. It does not use `URLSession` or the
-  Network framework. The only URLs it opens are the Full Disk Access pane in
+The only network requests it makes are update checks and downloads, to GitHub:
+
+| What | When | Where |
+|---|---|---|
+| The app's update check: it downloads `appcast.xml`, a small feed file | Only after you answer yes to Sparkle's one-time question (asked on the second launch), then about once a day, or when you choose **Check for Updates...**. Turn it off in **Settings > Updates**. | `github.com`, which redirects to GitHub's download hosts (`githubusercontent.com`) |
+| The app downloads a new version | Only when an update is found and you choose to install it | The same |
+| The CLI's update notice: one request for the latest release | After `devsweep scan`, at most once every 24 hours, only when stderr is a terminal and you did not pass `--json`, never during `apply`. It gives up after about 2 seconds and fails silently. The result is cached in `~/Library/Caches/devsweep/update-check.json`. | `api.github.com` |
+| `devsweep update` and `devsweep update --check` | Only when you run them, and only for a standalone install | `api.github.com`, and for `update`, `github.com` and its download hosts |
+
+Set `DEVSWEEP_NO_UPDATE_CHECK=1` to turn the CLI's automatic notice off. The app
+calls the CLI with `--json`, so the CLI never checks for updates on its behalf.
+Neither the app nor the CLI sends anything that identifies you or your
+machine: these are plain HTTPS requests, so GitHub sees your IP address and the
+CLI's `User-Agent` (`devsweep/<version>`), as for any download. Sparkle's
+requests carry the app's name and version; it does not send a system profile.
+Installs managed by Homebrew or the app never make the CLI's requests.
+
+Everything else stays local:
+
+- Scanning and cleaning never touch the network. The CLI's only network code
+  is the update client in `internal/adapters/updates`, and the app's only
+  network traffic is Sparkle's. There is no other analytics, crash reporting
+  or telemetry. The only URLs the app opens are the Full Disk Access pane in
   System Settings and Finder, for **Reveal in Finder**. Notifications are
   local.
 - To do its work, devsweep runs local tools: `git`, `lsof`, `pnpm`, and during

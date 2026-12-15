@@ -11,7 +11,9 @@ contract, open an issue first so the design can be agreed before you write it.
 
 You need a Mac, Go at the version in [`go.mod`](go.mod), and for the app
 macOS 26 or later with Xcode 26 or later on Apple silicon. There are no
-third-party dependencies to install.
+third-party dependencies to install: the CLI uses only the Go standard library,
+and Swift Package Manager fetches Sparkle, the app's updater, on the first app
+build.
 
 ```sh
 go build ./cmd/devsweep                      # the CLI
@@ -79,8 +81,8 @@ The CLI and every client meet only at the JSON contract in
 |---|---|
 | `cmd/devsweep/` | Wiring only |
 | `internal/cleanup/` | Domain: candidates, verdicts, pure rules and guards, no I/O |
-| `internal/scan/`, `internal/apply/` | Use cases, behind ports |
-| `internal/adapters/` | File system, git, `lsof`, pnpm, Node, CLI; `reclaim` is the only code that removes anything |
+| `internal/scan/`, `internal/apply/`, `internal/update/` | Use cases, behind ports |
+| `internal/adapters/` | File system, git, `lsof`, pnpm, Node, CLI, GitHub releases; `reclaim` is the only code that removes anything |
 | `contract/` | The client contract and its golden fixtures |
 | `app/macos/DevsweepKit/` | Contract types, engines and view-model logic, fully unit tested |
 | `app/macos/Devsweep/` | The SwiftUI app target, views only |
@@ -107,6 +109,26 @@ perf: parallelize scan and fix cache estimates
 Mark a breaking change to the CLI's behaviour or exit codes with a
 `BREAKING CHANGE:` footer. Do not add `Co-Authored-By`, "Generated with..." or
 any other AI attribution line to commits or pull requests.
+
+### Commit types decide versions
+
+Releases are automatic, and your commit messages are the input. After a change
+lands on `main`, [release-please](https://github.com/googleapis/release-please)
+reads the Conventional Commits since the last release and keeps a release pull
+request open that proposes the next version and its changelog entry. Merging it
+tags the release and publishes the CLI and the app, both under the same
+version.
+
+| Commit | Effect while the version is below 1.0 |
+|---|---|
+| `feat:` | Minor bump (0.5.0 to 0.6.0), listed under Features |
+| `fix:`, `perf:` | Patch bump (0.6.0 to 0.6.1) |
+| `BREAKING CHANGE:` footer or `feat!:` | Minor bump, called out in the changelog |
+| `docs:`, `test:`, `refactor:`, `build:`, `ci:`, `chore:` | No release on their own, and not in the changelog |
+
+So pick the type for what the user sees, not for the size of the diff, and
+write the subject as a changelog line. `CHANGELOG.md` is generated: do not edit
+it for a release. [docs/releasing.md](docs/releasing.md) has the details.
 
 ## Pull requests
 

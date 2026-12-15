@@ -3,17 +3,35 @@
 All notable changes to this project are documented in this file. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-Nothing has been tagged or released yet, so everything below is unreleased.
-The milestones are reconstructed from the commit history and the docs; the
-version numbers are internal and do not correspond to git tags.
+From 0.6.0 on, this file is maintained by
+[release-please](https://github.com/googleapis/release-please) from the
+Conventional Commit messages on `main`: a new section appears here when its
+release pull request is merged, above the history below. Do not edit those
+sections by hand; fix the commit message or the release pull request instead.
 
-## [Unreleased]
+Nothing was tagged before the release pipeline existed. Sections 0.1.0 to
+0.5.0 below are milestones reconstructed from the commit history and the docs:
+CLI 0.1 to 0.5 map to 0.1.0 to 0.5.0, and 0.5.0 also contains the first version
+of the macOS app and the client contract. 0.5.0 is the baseline the release
+pipeline counts from, and these sections have no git tags.
 
-### App 0.1 and the client contract
+## [0.5.0] - 2026-12-14
 
-Not yet committed.
+### Added
 
-#### Added
+- Stale nvm Node versions (`nvm_node`). A version is kept when it is the active
+  node, the `default` alias target, the target of a `.nvmrc` or
+  `.node-version` pin, used by a running process, referenced by a launch agent,
+  shell profile or Claude config, or the host of a pnpm runner a store needs.
+  Otherwise it is `safe` and removed with `nvm uninstall` after a fresh re-check
+  and path guards.
+
+### Changed
+
+- `lsof` now reads each process's working directory and executable in one
+  call.
+
+### Added: the macOS app and the client contract
 
 - Devsweep for macOS: a SwiftUI menu bar panel and window over the CLI, for
   macOS 26 and later. The panel shows the reclaimable total and the largest
@@ -36,25 +54,9 @@ Not yet committed.
   exit codes, versioning rules and golden fixtures. A Go test proves the CLI's
   encoders produce exactly the fixtures, and the Swift tests decode every one.
 
-### CLI 0.5 - 2026-12-14
+## [0.4.0] - 2026-12-14
 
-#### Added
-
-- Stale nvm Node versions (`nvm_node`). A version is kept when it is the active
-  node, the `default` alias target, the target of a `.nvmrc` or
-  `.node-version` pin, used by a running process, referenced by a launch agent,
-  shell profile or Claude config, or the host of a pnpm runner a store needs.
-  Otherwise it is `safe` and removed with `nvm uninstall` after a fresh re-check
-  and path guards.
-
-#### Changed
-
-- `lsof` now reads each process's working directory and executable in one
-  call.
-
-### CLI 0.4 - 2026-12-14
-
-#### Added
+### Added
 
 - pnpm store versions (`pnpm_store`), one candidate per store version
   directory. The pnpm that prunes a store is found by asking every offline
@@ -64,20 +66,20 @@ Not yet committed.
 - A warning in the evidence that pnpm 10 and older can empty the store when
   `node_modules` are APFS clones.
 
-#### Changed
+### Changed
 
 - A store's recency now comes from the entries inside it, not from the store
   root's mtime.
 - A whole store is never `safe` to remove. A store with no runner, no pins and
   30 idle days is only flagged as `needs_review`.
 
-### CLI 0.3 - 2026-12-12
+## [0.3.0] - 2026-12-12
 
-#### Added
+### Added
 
 - `scan --jobs`, `--timings` and `--profile`.
 
-#### Changed
+### Changed
 
 - Candidates are sized by bounded parallel walkers that overlap discovery,
   `lsof` and git. Shared inodes are attributed afterwards in a fixed priority
@@ -87,14 +89,14 @@ Not yet committed.
 - `apply` skips the uv cache at once when a `uv` or `uvx` process is running,
   and lowers the uv lock timeout to 5 seconds.
 
-#### Fixed
+### Fixed
 
 - The pnpm store is no longer sized. `node_modules` are APFS clones of it, so
   what a prune reclaims cannot be estimated and is reported as unknown.
 
-### CLI 0.2 - 2026-12-12
+## [0.2.0] - 2026-12-12
 
-#### Added
+### Added
 
 - `apply`, which reclaims candidates from a saved plan by ID or with
   `--all-safe`. Without `--yes` it is a dry run that changes nothing.
@@ -107,14 +109,14 @@ Not yet committed.
   autoremove disabled and uv never forced.
 - `apply --json`, which prints NDJSON progress events.
 
-#### Changed
+### Changed
 
 - **Breaking:** fatal startup errors now exit 1. Exit 2 means at least one
   candidate was skipped.
 
-### CLI 0.1 - 2026-12-12
+## [0.1.0] - 2026-12-12
 
-#### Added
+### Added
 
 - `scan`, a read-only scan of git worktrees, `node_modules` and tool caches
   under the given roots, with a versioned JSON plan and stable candidate IDs.
