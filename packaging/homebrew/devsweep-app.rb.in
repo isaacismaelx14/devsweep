@@ -16,7 +16,6 @@ cask "devsweep-app" do
 
   # The app updates itself with Sparkle.
   auto_updates true
-  conflicts_with formula: "devsweep"
   depends_on arch: :arm64
   depends_on macos: :tahoe
 
