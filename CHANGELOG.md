@@ -15,6 +15,15 @@ CLI 0.1 to 0.5 map to 0.1.0 to 0.5.0, and 0.5.0 also contains the first version
 of the macOS app and the client contract. 0.5.0 is the baseline the release
 pipeline counts from, and these sections have no git tags.
 
+## [0.6.0](https://github.com/isaacismaelx14/devsweep/compare/v0.5.0...v0.6.0) (2026-12-15)
+
+
+### Features
+
+* add Homebrew packaging and install script ([3a1ac02](https://github.com/isaacismaelx14/devsweep/commit/3a1ac02406111223d9f8440b1d741267a1925135))
+* **app:** add Sparkle auto-updates ([78b6754](https://github.com/isaacismaelx14/devsweep/commit/78b67545b09908bc868627fd4b4ca8ade0930ff6))
+* **cli:** add version and self-update commands ([6961704](https://github.com/isaacismaelx14/devsweep/commit/696170483540de70b3288a0fbdb4eb8e10055757))
+
 ## [0.5.0] - 2026-12-14
 
 ### Added
