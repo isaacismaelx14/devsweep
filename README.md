@@ -105,6 +105,10 @@ any Mac, Apple silicon or Intel.
 ### Homebrew
 
 ```sh
+# Once: add the tap and let Homebrew load it
+brew tap isaacismaelx14/tap
+brew trust isaacismaelx14/tap
+
 # The command line tool only
 brew install isaacismaelx14/tap/devsweep
 
